@@ -11,7 +11,7 @@ use super::{
 	Chat, ChatWidth, DESIGN_FONT, EditOp, EditSent, Env, FIT_SIGHT_READS, Hosts, Intro, Output,
 	Place, Settled, TAB_WIDTH, Tags, View, isolating, list_at_caret, spacing,
 };
-use crate::LocalDraft;
+use crate::{LocalDraft, kinds::editing::EXPECT_MS};
 
 struct Keyboard {
 	ui:     UiDocument,
@@ -400,6 +400,54 @@ fn a_draft_typed_while_the_link_is_lost_is_what_the_program_gets() {
 	pane.frame(json!([composer("abc def ghi", 11)]));
 	assert!(!pane.view.unsent(), "the program shows the draft");
 	assert!(edits(&mut pane).is_empty());
+}
+
+/// The link drops again right after a draft was sent over the new connection
+/// (the edit never landed) and stays down longer than the program is given to
+/// show it: the draft is neither wiped nor left unsent, it goes again once
+/// the link is back.
+#[test]
+fn a_draft_sent_just_before_the_link_dropped_again_goes_again() {
+	/// How long the link stays down the second time, past the program's grace.
+	const OUTAGE_MS: f64 = EXPECT_MS * 2.0;
+	let mut pane = Keyboard::new();
+	pane
+		.screen
+		.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"t\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+	pane.frame(json!([
+		["add","dock","s1",null,{"id":"dock","k":"col","c":[
+			{"id":"col","k":"col","p":{"composerPart":"composer"},"c":[
+				{"id":"ed","k":"editor","p":{"text":"abc","cursor":3}}
+			]}
+		]}],
+		["focus","ed"]
+	]));
+	let edits = |pane: &mut Keyboard| -> Vec<Value> {
+		pane
+			.view
+			.take()
+			.into_iter()
+			.filter_map(|out| match out {
+				Output::Event(ev) if ev["ev"] == "edit" => Some(ev),
+				_ => None,
+			})
+			.collect()
+	};
+	pane.view.sent(&mut pane.ui, EditSent::Text(" def"));
+	pane.view.set_offline(true, pane.ui.now);
+	pane.view.set_offline(false, pane.ui.now);
+	pane.sync();
+	assert_eq!(edits(&mut pane).len(), 1, "the draft goes once the link is back");
+
+	// The connection dies before that edit lands, and stays down.
+	pane.view.set_offline(true, pane.ui.now);
+	pane.ui.now += OUTAGE_MS;
+	pane.view.set_offline(false, pane.ui.now);
+	pane.sync();
+	assert!(pane.view.unsent(), "the draft the program never saw is kept");
+	let sent = edits(&mut pane);
+	assert_eq!(sent.len(), 1, "{sent:?}");
+	assert_eq!(sent[0]["text"], "abc def");
 }
 
 #[test]

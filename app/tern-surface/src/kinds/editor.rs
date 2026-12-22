@@ -1809,11 +1809,21 @@ pub fn edit(
 /// editing edits here from now on ([`drafted`]) and which goes to the
 /// program once the link is back ([`resend`]). False when nothing changed:
 /// it expected nothing new, already kept a draft, or is a secret.
+///
+/// A draft already sent over the connection that was lost may never have
+/// landed: it is sent again once the link is back, whatever the program
+/// shows by then ([`resend`]).
 pub fn go_offline(m: &mut Mounted, now: f64) -> bool {
 	let Some(ed) = m.get::<Ed>() else {
 		return false;
 	};
-	if ed.unsent.is_some() || ed.masked() || ed.predict.expired(now) {
+	if ed.unsent.is_some() {
+		if let Some(unsent) = m.state::<Ed>().unsent.as_mut() {
+			unsent.over = None;
+		}
+		return false;
+	}
+	if ed.masked() || ed.predict.expired(now) {
 		return false;
 	}
 	let ed = m.state::<Ed>();

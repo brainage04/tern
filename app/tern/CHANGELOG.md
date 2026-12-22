@@ -79,6 +79,7 @@ versions (`src/changelog.rs`).
 
 - Over a slow or dropped remote connection, a restarted terminal could show its old scrollback, or a chat could go blank
 - Linux hosts: one program running out of memory could drop every connection (existing hosts need `OOMPolicy=continue` in `tern-remote.service`)
+- Text typed into a remote chat's composer could vanish when the connection dropped again right after it came back
 
 #### Tabs
 
