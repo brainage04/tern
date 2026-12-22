@@ -11,7 +11,18 @@ use super::*;
 /// drop, a link, the system, `tern open`, a menu): the plugins'
 /// `tern.route.open` handlers decide first (a plugin block, a URL, another
 /// path, or nothing more), else [`open`].
-pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Opened {
+pub fn open_from(app: &mut Tern, open: Open, origin: plugins::Origin) -> Opened {
+	open_from_with(app, open, origin, Focus::Take)
+}
+
+/// [`open_from`] with `focus` saying whether the block takes the focus
+/// ([`Focus`]).
+pub fn open_from_with(
+	app: &mut Tern,
+	mut open: Open,
+	origin: plugins::Origin,
+	focus: Focus,
+) -> Opened {
 	open.file.path = resolve(app, &open.file);
 	// A file association asks to see the file, not for another copy of
 	// its tab. A different file still gets a tab of its own.
@@ -39,16 +50,18 @@ pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Ope
 		None => {},
 		Some(Decision::Block { kind, args }) => {
 			let dir = open.file.path.parent().map(Path::to_path_buf);
-			let id = app
-				.session
-				.routed_plugin_block(open.file.host, &kind, args, dir, open.how);
+			let id =
+				app.session
+					.routed_plugin_block_with(open.file.host, &kind, args, dir, open.how, focus);
 			app.render();
 			return id.into();
 		},
+		// Following a URL takes the focus.
+		Some(Decision::Url(_)) if focus != Focus::Take => return Opened::Failed,
 		Some(Decision::Url(url)) => {
-			let focus = app.session.focus_id().unwrap_or_default();
-			if !crate::view::routed_link(app, focus, &url, Modifiers::default()) {
-				crate::view::follow_link(app, focus, &url, Modifiers::default(), false);
+			let pane = app.session.focus_id().unwrap_or_default();
+			if !crate::view::routed_link(app, pane, &url, Modifiers::default()) {
+				crate::view::follow_link(app, pane, &url, Modifiers::default(), false);
 			}
 			return Opened::Routed;
 		},
@@ -64,7 +77,7 @@ pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Ope
 	// A glimpse from the Files pane, the palette or the like keeps showing
 	// the source; a link's shows the page as it always did.
 	let pages = origin == plugins::Origin::Link || open.how != Where::Glimpse;
-	open_resolved(app, open, pages).into()
+	open_resolved(app, open, pages, focus).into()
 }
 
 /// A link whose plugin route was already tried.
@@ -102,6 +115,7 @@ pub struct Held {
 	open:  Open,
 	/// An HTML file opens as a page ([`open_resolved`]).
 	pages: bool,
+	focus: Focus,
 }
 
 /// Opens what [`open_resolved`] held back, once this machine's daemon
@@ -112,27 +126,33 @@ pub fn open_held(app: &mut Tern) {
 	if app.daemon_ux.files.is_empty() || !app.session.local_settled() {
 		return;
 	}
-	for Held { open, pages } in std::mem::take(&mut app.daemon_ux.files) {
-		open_resolved(app, open, pages);
+	for Held { open, pages, focus } in std::mem::take(&mut app.daemon_ux.files) {
+		open_resolved(app, open, pages, focus);
 	}
 }
 
 fn open_with_policy(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 	open.file.path = resolve(app, &open.file);
-	open_resolved(app, open, pages)
+	open_resolved(app, open, pages, Focus::Take)
 }
 
-fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
+fn open_resolved(app: &mut Tern, mut open: Open, pages: bool, focus: Focus) -> Option<u64> {
 	// Every way of opening ends here: the system's (`--open-file`, Finder)
 	// come before the first frame.
 	#[cfg(native)]
 	if open.file.host == crate::session::hosts::LOCAL && app.session.opening_daemon() {
-		app.daemon_ux.files.push(Held { open, pages });
+		app.daemon_ux.files.push(Held { open, pages, focus });
 		return None;
 	}
 	let _span = tracing::debug_span!("file_open", path = %open.file.path.display()).entered();
-	// On the phone a file opens as a page over where it was asked for.
-	open.how = phone::how(app, open.how);
+	// On the phone a file opens as a page over where it was asked for, unless
+	// it keeps the focus off the page shown.
+	if focus == Focus::Take {
+		open.how = phone::how(app, open.how);
+	}
+	if focus != Focus::Take && !open.how.keeps_focus() {
+		return None;
+	}
 	let page = pages
 		&& open.file.host == crate::session::hosts::LOCAL
 		&& open.line.is_none()
@@ -162,7 +182,9 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 					})
 			});
 		if let Some(id) = existing {
-			app.session.focus(id);
+			if focus == Focus::Take {
+				app.session.focus(id);
+			}
 			if let Some(url) = url.filter(|_| app.session.pane(id).and_then(Pane::page).is_some()) {
 				crate::view::browser::load(app, id, &url);
 			}
@@ -171,10 +193,12 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 		}
 	}
 	// Record departure location in global jump history before opening/switching
-	// files.
-	nav::record_current(app);
+	// files, unless the open takes no focus and leaves the editor where it is.
+	if focus == Focus::Take {
+		nav::record_current(app);
+	}
 	let origin = crate::view::profiler::origin(app);
-	let opened = app.session.open_file(&open)?;
+	let opened = app.session.open_file_with(&open, focus)?;
 	if !open.file.is_note() && (opened.fresh || app.files.routes.contains_key(&opened.id)) {
 		let epoch = app.session.pane(opened.id)?.file()?.epoch;
 		let reading = app
@@ -245,7 +269,11 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 	app.files.note_recent(&open.file);
 	app.render();
 	if let Some((line, col)) = open.line.map(|l| (l, open.col.unwrap_or(1))) {
-		goto(app, opened.id, line.saturating_sub(1), col.saturating_sub(1));
+		let (line, col) = (line.saturating_sub(1), col.saturating_sub(1));
+		match focus {
+			Focus::Take => goto(app, opened.id, line, col),
+			Focus::Keep(_) => jump(app, opened.id, line, col),
+		}
 	}
 	Some(opened.id)
 }
@@ -345,7 +373,7 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 		use stencil_kit::browser::{Page, Tabs};
 		let profile = app
 			.session
-			.new_page_profile(path.parent().unwrap_or(&path), file.host);
+			.page_profile_of(id, path.parent().unwrap_or(&path), file.host);
 		Body::Browser(Tabs::new(Page { profile, ..Page::new(url) }))
 	} else if !route.at_line
 		&& route.how != Where::Glimpse
@@ -743,6 +771,11 @@ pub fn removed(app: &mut Tern, file: &FileRef) {
 /// Moves file block `id`'s caret to `line`, `col` (0-based) and shows it.
 pub fn goto(app: &mut Tern, id: u64, line: u32, col: u32) {
 	nav::record_current(app);
+	jump(app, id, line, col);
+}
+
+/// [`goto`] without recording where the editor was in the jump history.
+fn jump(app: &mut Tern, id: u64, line: u32, col: u32) {
 	let Tern { ui, stage, files, session, .. } = app;
 	let Some(handle) = stage.registered::<stencil_editor::FileHandle>(id).copied() else {
 		return;

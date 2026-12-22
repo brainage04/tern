@@ -29,14 +29,14 @@ use stencil_encoding::hex;
 use stencil_filetype::{Class, FileType};
 
 use super::{
-	Body, Pane, Session,
+	Body, Pane, Session, Tab,
 	hosts::{self, HostId},
 };
 #[cfg(native)]
 use crate::view::services::Capability;
 use crate::{
 	files::wire::{NOTE_PREFIX, note_id},
-	layout::{Axis, Dir},
+	layout::{Axis, Dir, Placement},
 };
 
 /// A file on a host: identity is (host, canonical path), canonicalized by
@@ -240,6 +240,57 @@ pub enum Where {
 	Glimpse,
 }
 
+/// Where a block placed without taking focus goes ([`Focus::Keep`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slot {
+	/// Beside a pane, where automatic placement says.
+	Beside,
+	/// Below a pane.
+	Below,
+	/// A tab of its own.
+	Tab,
+}
+
+impl Where {
+	/// The slot a block that takes no focus can have. `None` for the
+	/// placements that are a gesture on a pane ([`Where::Pip`],
+	/// [`Where::Split`], [`Where::Replace`], [`Where::Over`]) and for
+	/// [`Where::Glimpse`], which is not a slot of a tab's layout.
+	pub(super) const fn slot(self) -> Option<Slot> {
+		match self {
+			Self::Default | Self::Preview | Self::Beside => Some(Slot::Beside),
+			Self::Below => Some(Slot::Below),
+			Self::Tab => Some(Slot::Tab),
+			Self::Pip | Self::Split(..) | Self::Replace(_) | Self::Over(_) | Self::Glimpse => None,
+		}
+	}
+
+	/// Whether a block can open here without taking the focus
+	/// ([`Focus::Keep`]).
+	pub const fn keeps_focus(self) -> bool {
+		matches!(self, Self::Glimpse) || self.slot().is_some()
+	}
+}
+
+/// What an open does with the keyboard and the tab shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+	/// The block takes the focus: its tab and session show, and the pane it
+	/// was asked beside is focused first.
+	Take,
+	/// Nothing takes the focus and nothing else shows. The block is placed
+	/// in the tab of pane `near` (else of the pane focused in the tab shown)
+	/// and is left unfocused there. A file already open is not revealed. A
+	/// summoned pane, a tab's focused block, the focus order, the input
+	/// broadcast, and the tab and session shown all stay as they are.
+	/// A [`Where::Glimpse`] shows over the tab shown when the block goes
+	/// there, else it gets a tab of its own. Opening fails for the other
+	/// [`Where`]s without a [`Where::slot`], for a file whose host has no
+	/// session to place it in, and for a plugin route that answers with a URL
+	/// (following one takes the focus).
+	Keep(Option<u64>),
+}
+
 /// What to open, where, and where to put the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
@@ -258,6 +309,14 @@ impl Open {
 	pub const fn new(file: FileRef, how: Where) -> Self {
 		Self { file, line: None, col: None, how }
 	}
+}
+
+/// The place a block that takes no focus goes in: beside pane `near` of
+/// `space`'s tabs, or in a tab of `space` alone when it has none.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Anchor {
+	near:  Option<u64>,
+	space: u64,
 }
 
 /// Where a file block's view stood.
@@ -825,14 +884,24 @@ impl Session {
 		}
 	}
 
-	/// Opens `open.file` per `open.how` (see [`Where`]); `None` when the
-	/// file's host is not attached.
+	/// Opens `open.file` per `open.how` (see [`Where`]), taking the focus;
+	/// `None` when the file's host is not attached.
 	pub fn open_file(&mut self, open: &Open) -> Option<Opened> {
+		self.open_file_with(open, Focus::Take)
+	}
+
+	/// [`Self::open_file`] with `focus` saying whether the block takes the
+	/// focus ([`Focus`]).
+	pub fn open_file_with(&mut self, open: &Open, focus: Focus) -> Option<Opened> {
 		let file = &open.file;
 		let _span = tracing::debug_span!("file_block_open", host = file.host,
 			path = %file.path.display())
 		.entered();
 		self.host(file.host)?;
+		if let Focus::Keep(near) = focus {
+			let anchor = self.kept_anchor(file.host, near)?;
+			return self.open_kept(open, anchor);
+		}
 		// Tabs hold one host's blocks: a file elsewhere opens among that
 		// host's sessions.
 		if file.host != self.current_host() {
@@ -901,7 +970,7 @@ impl Session {
 					// Open in another tab: reveal it there.
 					self.focus(id);
 					Opened { id, fresh: false }
-				} else if let Some(id) = self.reusable(preview) {
+				} else if let Some(id) = self.reusable(self.tab_blocks(), preview) {
 					self.retarget(id, file.clone(), rendered);
 					if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) {
 						block.preview = preview || block.preview;
@@ -1307,12 +1376,11 @@ impl Session {
 			.is_some_and(|b| &b.file == file)
 	}
 
-	/// The active tab's block a new file may take over: its clean preview
-	/// block, else (unless `preview`) its most recently focused clean file
-	/// block.
-	fn reusable(&self, preview: bool) -> Option<u64> {
-		let blocks: Vec<(u64, &FileBlock)> = self
-			.tab_blocks()
+	/// The block of `leaves` (a tab's blocks) a new file may take over: its
+	/// clean preview block, else (unless `preview`) its most recently
+	/// focused clean file block.
+	fn reusable(&self, leaves: Vec<u64>, preview: bool) -> Option<u64> {
+		let blocks: Vec<(u64, &FileBlock)> = leaves
 			.into_iter()
 			.filter_map(|id| Some((id, self.pane(id)?.file()?)))
 			.filter(|(_, b)| b.replaceable())
@@ -1432,6 +1500,189 @@ impl Session {
 				self.open_beside(focus, id);
 			},
 		}
+	}
+
+	/// Where a block of host `host` that takes no focus goes: beside `near`
+	/// when it is in a tab on that host, else beside the focused block of
+	/// the tab its session shows (the tab shown, for the session shown). Never
+	/// switches session. `None` when `host` has no session.
+	pub(super) fn kept_anchor(&self, host: HostId, near: Option<u64>) -> Option<Anchor> {
+		let placed = near
+			.filter(|&pane| hosts::host_of(pane) == host)
+			.and_then(|pane| Some((pane, self.tab_of(pane)?)));
+		if let Some((pane, at)) = placed {
+			return Some(Anchor { near: Some(pane), space: self.tabs[at].space });
+		}
+		let space = if self.current_host() == host {
+			self.space
+		} else {
+			self
+				.host(host)?
+				.space
+				.filter(|&space| self.space_of(space).is_some())
+				.or_else(|| self.host_spaces(host).first().map(|s| s.id))?
+		};
+		let shown = if space == self.space {
+			self.tab()
+		} else {
+			self
+				.nav
+				.recent
+				.get(&space)
+				.and_then(|&tab| self.tab_index(tab))
+				.or_else(|| self.space_tabs(space).first().copied())
+				.map(|at| &self.tabs[at])
+		};
+		Some(Anchor { near: shown.map(|t| t.focus), space })
+	}
+
+	/// Puts new block `pane` in `slot` of `anchor`'s tab without focusing it,
+	/// zooming out, or changing the tab or session shown: a tab of its own
+	/// goes after the anchor's. A block that has its tab to itself
+	/// ([`Self::indivisible`]) gets one whatever `slot` says. Landing and
+	/// a focused chooser are for blocks that take the focus.
+	pub(super) fn place_kept(&mut self, anchor: Anchor, pane: u64, slot: Slot) {
+		let slot = if self.indivisible(pane) {
+			Slot::Tab
+		} else {
+			slot
+		};
+		let near = anchor
+			.near
+			.filter(|_| slot != Slot::Tab)
+			.map(|near| self.leaf_under(near))
+			.filter(|&leaf| !self.indivisible(leaf));
+		let id = self.id_on(hosts::host_of(pane));
+		match near.and_then(|near| Some((near, self.tab_of(near)?))) {
+			Some((near, at)) => {
+				let at_near = match slot {
+					Slot::Below => Placement::Split(near, Axis::Column),
+					Slot::Beside | Slot::Tab => self.placement(near),
+				};
+				self.tabs[at].root.place(at_near, pane, id);
+			},
+			None => self.add_tab_kept(id, anchor, pane),
+		}
+		self.touch();
+	}
+
+	/// Adds tab `id` of `anchor`'s session holding `pane` alone, right after
+	/// the anchor's tab (else after every tab); the tab shown stays shown,
+	/// unless the session shows none.
+	fn add_tab_kept(&mut self, id: u64, anchor: Anchor, pane: u64) {
+		tracing::debug!(id, space = anchor.space, pane, "tab created");
+		self
+			.plugin
+			.events
+			.push(crate::plugins::Event::TabCreated { tab: id });
+		let shown = self.tab().map(|t| t.id);
+		let at = anchor
+			.near
+			.and_then(|near| self.tab_of(near))
+			.map_or(self.tabs.len(), |after| after + 1);
+		self.tabs.insert(at, Tab::alone(id, anchor.space, pane));
+		self.nav.active = shown.and_then(|tab| self.tab_index(tab)).unwrap_or(at);
+	}
+
+	/// Shows new block `id` as a glimpse over the tab shown when `anchor` is
+	/// in it, else in a tab of its own, without moving the focus: a glimpse
+	/// belongs to the tab shown ([`Self::open_glimpse`]).
+	pub(super) fn place_kept_glimpse(&mut self, anchor: Anchor, id: u64) {
+		let shown = anchor
+			.near
+			.is_some_and(|near| self.tab().is_some_and(|t| t.holds(near)));
+		// A new glimpse ends the one before, which hands its tab's focus back
+		// when it had it.
+		let focused = self
+			.tabs
+			.iter()
+			.any(|t| t.glimpse.is_some_and(|g| t.focus == g.pane));
+		if !(shown && !focused && self.open_glimpse(id).is_some()) {
+			self.place_kept(anchor, id, Slot::Tab);
+		}
+	}
+
+	/// [`Where::Glimpse`] for [`Focus::Keep`]: the glimpse of the tab shown
+	/// when `anchor` is in it shows the file ([`Self::place_kept_glimpse`]),
+	/// as for a block that takes the focus.
+	fn glimpse_kept(&mut self, file: &FileRef, rendered: bool, anchor: Anchor) -> Opened {
+		let shown = anchor
+			.near
+			.is_some_and(|near| self.tab().is_some_and(|t| t.holds(near)));
+		let glimpse = self.glimpse().map(|g| g.pane).filter(|_| shown);
+		if let Some(id) = glimpse.filter(|&id| self.shows(id, file)) {
+			return Opened { id, fresh: false };
+		}
+		// A glimpse with the focus is being used: another file does not take
+		// its place.
+		let clean = glimpse.filter(|&id| {
+			self.tab().is_some_and(|t| t.focus != id)
+				&& hosts::host_of(id) == file.host
+				&& self
+					.pane(id)
+					.and_then(Pane::file)
+					.is_some_and(FileBlock::replaceable)
+		});
+		if let Some(id) = clean {
+			self.retarget(id, file.clone(), rendered);
+			return Opened { id, fresh: true };
+		}
+		let id = self.add_file_block(file.clone(), rendered, false);
+		self.place_kept_glimpse(anchor, id);
+		Opened { id, fresh: true }
+	}
+
+	/// [`Self::open_file`] for [`Focus::Keep`]: `anchor` says where, and
+	/// nothing takes the focus, becomes the tab shown, or counts as used (the
+	/// focus order, the jump history, the tab's focused block).
+	fn open_kept(&mut self, open: &Open, anchor: Anchor) -> Option<Opened> {
+		let slot = match open.how {
+			Where::Glimpse => None,
+			how => Some(how.slot()?),
+		};
+		let file = &open.file;
+		let rendered = self.settings.files.markdown_rendered;
+		let preview = open.how == Where::Preview;
+		let reuse = matches!(open.how, Where::Default | Where::Preview);
+		let leaves = anchor
+			.near
+			.filter(|_| reuse)
+			.and_then(|near| self.tab_of(near))
+			.map_or_default(|at| self.tabs[at].root.leaves());
+		// The block showing it in the tab, else (unless a preview) in any tab.
+		let showing = |ids: &[u64]| ids.iter().copied().find(|&id| self.shows(id, file));
+		let existing = reuse
+			.then(|| {
+				showing(&leaves).or_else(|| {
+					(!preview)
+						.then(|| showing(&self.file_block_ids()))
+						.flatten()
+				})
+			})
+			.flatten();
+		let opened = if let Some(id) = existing {
+			Opened { id, fresh: false }
+		} else if let Some(id) = reuse.then(|| self.reusable(leaves, preview)).flatten() {
+			self.retarget(id, file.clone(), rendered);
+			if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) {
+				block.preview = preview || block.preview;
+			}
+			Opened { id, fresh: true }
+		} else if let Some(slot) = slot {
+			let id = self.add_file_block(file.clone(), rendered, preview);
+			self.place_kept(anchor, id, slot);
+			Opened { id, fresh: true }
+		} else {
+			self.glimpse_kept(file, rendered, anchor)
+		};
+		if let Some(block) = self.pane_mut(opened.id).and_then(Pane::file_mut)
+			&& let Some(line) = open.line
+		{
+			block.target_line((line.saturating_sub(1), open.col.unwrap_or(1).saturating_sub(1)));
+		}
+		tracing::debug!(id = opened.id, host = file.host, fresh = opened.fresh, "file block opened");
+		self.touch();
+		Some(opened)
 	}
 
 	/// Opens a new, empty note beside the focused block (on the current
@@ -1856,5 +2107,147 @@ mod tests {
 		let next = open(&mut s, "/tmp/start-d.rs", Where::Glimpse);
 		assert_eq!((next.id, next.fresh), (glimpse, true));
 		assert_eq!(start(&s, glimpse), Some(Start::FirstChange));
+	}
+
+	/// What an open that keeps the focus must leave alone: the tab shown and
+	/// each tab's focused block and zoom, the summoned panes, the order the
+	/// panes were focused in, the sessions shown, the input broadcast, the
+	/// events plugins hear about the focus, and when each file block was last
+	/// used.
+	#[derive(Debug, PartialEq)]
+	struct Untouched {
+		shown:        Option<u64>,
+		focus:        Option<u64>,
+		tabs:         Vec<(u64, u64, bool)>,
+		summoned:     Vec<u64>,
+		focused:      Vec<u64>,
+		visited:      Vec<u64>,
+		previous:     Option<u64>,
+		broadcast:    bool,
+		plugin_focus: Option<u64>,
+		focus_events: usize,
+		used:         Vec<(u64, u64)>,
+	}
+
+	/// `s` as [`Untouched`], for the tabs and file blocks `like` has.
+	fn untouched(s: &Session, like: Option<&Untouched>) -> Untouched {
+		let has = |id: u64| like.is_none_or(|l| l.tabs.iter().any(|t| t.0 == id));
+		let seen = |id: u64| like.is_none_or(|l| l.used.iter().any(|u| u.0 == id));
+		Untouched {
+			shown:        s.tab().map(|t| t.id),
+			focus:        s.focus_id(),
+			tabs:         s
+				.tabs
+				.iter()
+				.filter(|t| has(t.id))
+				.map(|t| (t.id, t.focus, t.zoomed))
+				.collect(),
+			summoned:     s.summoned().to_vec(),
+			focused:      s.nav.focused.clone(),
+			visited:      s.nav.visited.clone(),
+			previous:     s.nav.previous_tab,
+			broadcast:    s.nav.broadcast,
+			plugin_focus: s.plugin.focus,
+			focus_events: s
+				.plugin
+				.events
+				.iter()
+				.filter(|e| matches!(e, crate::plugins::Event::Focus { .. }))
+				.count(),
+			used:         s
+				.panes
+				.iter()
+				.filter(|p| seen(p.id))
+				.filter_map(|p| Some((p.id, p.file()?.focused_at)))
+				.collect(),
+		}
+	}
+
+	/// A block opened with [`Focus::Keep`] lands where its slot says in the
+	/// tab of the pane it goes beside, whichever tab that is, and changes
+	/// nothing else: not the tab or session shown, a tab's focused block or
+	/// zoom, the summoned panes, the focus order, the broadcast, nor when a
+	/// file block was last used.
+	#[test]
+	fn a_block_opened_keeping_the_focus_leaves_the_session_as_it_was() {
+		let mut s = session();
+		s.split(Axis::Row);
+		s.new_tab();
+		let background = s.focus_id().expect("a pane");
+		s.split(Axis::Row);
+		let away = s.focus_id().expect("a pane");
+		s.select_tab(0);
+		let here = s.focus_id().expect("a pane");
+		let seeded = open(&mut s, "/tmp/kept-seed.rs", Where::Default).id;
+		s.focus(here);
+		s.toggle_zoom();
+		s.toggle_broadcast();
+		assert!(s.summon(away), "a pane of the tab that is not shown");
+		let before = untouched(&s, None);
+		assert_eq!(before.focus, Some(away), "the summoned pane has the keys");
+		assert!(before.broadcast && before.tabs.iter().any(|t| t.2), "a broadcast and a zoomed tab");
+		let tabs = s.tabs.len();
+
+		let keep = |s: &mut Session, near, how, path: &str| {
+			s.open_file_with(&Open::new(FileRef::local(path), how), Focus::Keep(near))
+		};
+		let mut placed = Vec::new();
+		for (near, how, path) in [
+			(Some(away), Where::Beside, "/tmp/kept-a.rs"),
+			(Some(away), Where::Below, "/tmp/kept-b.rs"),
+			(Some(background), Where::Default, "/tmp/kept-c.rs"),
+			(None, Where::Beside, "/tmp/kept-d.rs"),
+			(None, Where::Preview, "/tmp/kept-e.rs"),
+			(Some(away), Where::Tab, "/tmp/kept-f.rs"),
+			(None, Where::Tab, "/tmp/kept-g.rs"),
+		] {
+			let opened = keep(&mut s, near, how, path).expect("opened");
+			assert!(opened.fresh, "{path} opened a block");
+			assert_eq!(untouched(&s, Some(&before)), before, "{path} left the session alone");
+			placed.push(opened.id);
+		}
+		assert_eq!(s.tabs.len(), tabs + 2, "two blocks got a tab of their own");
+
+		let background_tab = s.tab_of(away).expect("a tab");
+		assert!(s.tabs[background_tab].holds(placed[0]), "beside the asking pane, in its tab");
+		assert!(s.tabs[background_tab].holds(placed[1]), "below it, in its tab");
+		assert!(s.tab().expect("a tab").holds(placed[3]), "with no asking pane, in the tab shown");
+		let own = s.tab_of(placed[5]).expect("a tab");
+		assert_eq!(s.tabs[own].root.leaves(), [placed[5]], "a tab of its own");
+		assert_eq!(own, background_tab + 1, "right after the asking pane's tab");
+		assert_eq!(s.tab_of(seeded), s.tab_of(here), "the file open before stayed put");
+
+		// A file open elsewhere is not revealed, and one that cannot be placed
+		// without a gesture fails.
+		let again = keep(&mut s, None, Where::Default, "/tmp/kept-c.rs").expect("opened");
+		assert_eq!((again.id, again.fresh), (placed[2], false), "the block showing it");
+		assert_eq!(untouched(&s, Some(&before)), before, "an open file stayed where it was");
+		assert_eq!(keep(&mut s, None, Where::Over(here), "/tmp/kept-h.rs"), None);
+		assert_eq!(untouched(&s, Some(&before)), before, "a refused open stayed out of the way");
+
+		// A glimpse shows over the tab shown, and gets a tab of its own when
+		// asked from a tab that is not shown.
+		let glimpse = keep(&mut s, None, Where::Glimpse, "/tmp/kept-i.rs").expect("opened");
+		assert_eq!(s.glimpse().map(|g| g.pane), Some(glimpse.id), "over the tab shown");
+		assert_eq!(untouched(&s, Some(&before)), before, "a glimpse took no focus");
+		let apart = keep(&mut s, Some(away), Where::Glimpse, "/tmp/kept-j.rs").expect("opened");
+		assert_eq!(s.tabs[s.tab_of(apart.id).expect("a tab")].root.leaves(), [apart.id]);
+		assert_eq!(s.glimpse().map(|g| g.pane), Some(glimpse.id), "the glimpse stayed");
+		assert_eq!(untouched(&s, Some(&before)), before, "a tab of its own took no focus");
+
+		// A glimpse that has the focus stays as it is, with its focus, and
+		// the new block gets a tab of its own.
+		let looked = open(&mut s, "/tmp/kept-k.rs", Where::Glimpse);
+		s.focus(looked.id);
+		assert_eq!(s.tab().expect("a tab").focus, looked.id, "the glimpse has the focus");
+		let focused = untouched(&s, None);
+		let tabs = s.tabs.len();
+		let next = keep(&mut s, None, Where::Glimpse, "/tmp/kept-l.rs").expect("opened");
+		assert_eq!(s.glimpse().map(|g| g.pane), Some(looked.id), "the glimpse stayed");
+		assert_eq!(s.tabs.len(), tabs + 1, "a tab of its own");
+		assert_ne!(s.tab_of(next.id), s.tab_of(looked.id), "not in the tab with the glimpse");
+		assert_eq!(untouched(&s, Some(&focused)), focused, "and so did its focus");
+		let reused = keep(&mut s, None, Where::Glimpse, "/tmp/kept-k.rs").expect("opened");
+		assert_eq!((reused.id, reused.fresh), (looked.id, false), "the file it shows");
 	}
 }

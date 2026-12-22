@@ -221,6 +221,16 @@ impl Session {
 		self.data_profile(&self.settings.browser_data, cwd, host, &self.current_space().key)
 	}
 
+	/// [`Self::new_page_profile`] for a browser block that takes pane `pane`'s
+	/// place, in the session the pane is in rather than the one shown.
+	pub fn page_profile_of(&self, pane: u64, cwd: &Path, host: HostId) -> WebProfile {
+		let space = self
+			.pane_space(pane)
+			.and_then(|id| self.space_of(id))
+			.unwrap_or_else(|| self.current_space());
+		self.data_profile(&self.settings.browser_data, cwd, host, &space.key)
+	}
+
 	/// The store a page scripts open over block `owner` naming none starts
 	/// in, as [`Settings::browser_agent_data`] says: the agents' own
 	/// ([`AGENT`]) unless it names another ([`Self::data_profile`], by

@@ -62,7 +62,8 @@ A file block is an editor. Open one with:
   its × searches the whole project again.
 - A file link in terminal output, or the Files pane.
 - `tern open PATH[:LINE[:COL]]` from a shell in Tern; `--split right`,
-  `--split down`, `--tab` and `--preview` choose where it opens.
+  `--split down`, `--tab` and `--preview` choose where it opens. `--no-focus`
+  keeps the focus and the tab shown where they are, whichever of those you pick.
 
 | Action | Shortcut |
 | --- | --- |

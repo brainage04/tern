@@ -15,6 +15,8 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- `tern open --no-focus` opens a file without taking the keyboard focus or changing the tab shown
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style

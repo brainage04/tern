@@ -67,7 +67,7 @@
 //!   through its normal panic boundary (`tern::daemon::open`).
 //! - `tern crash-report send` (hidden: a crash starts it, detached) sends the
 //!   pending crash reports and exits (`tern::crash`).
-//! - `tern open [--split right|down|--tab|--preview] [--wait]
+//! - `tern open [--split right|down|--tab|--preview] [--no-focus] [--wait]
 //!   PATH[:LINE[:COL]]…` shows files in file blocks beside the block it runs
 //!   in, starting Tern when none runs; `--wait` returns once they close, so
 //!   `EDITOR='tern open --wait'` works for `git commit` (`tern::daemon::open`).

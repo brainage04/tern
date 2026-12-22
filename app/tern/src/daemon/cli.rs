@@ -104,7 +104,10 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 	("agents", "tern agents transcript AGENT [--last N] [--json]"),
 	("agents", "tern agents wait AGENT [--until STATE,...] [--timeout SECONDS] [--json]"),
 	("events", "tern events [--filter KIND,...]           "),
-	("open", "tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]..."),
+	(
+		"open",
+		"tern open [--split right|down|--tab|--preview] [--no-focus] [--wait] PATH[:LINE[:COL]]...",
+	),
 	(
 		"db",
 		"tern db PATH|--project FILE [--read-only] [--sql FILE]... [--table T] [--import-csv \
@@ -960,7 +963,7 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			Ok(ExitCode::SUCCESS)
 		},
 		("open", _) => {
-			args.allow(&["--wait", "--split", "--tab", "--preview"])?;
+			args.allow(&["--wait", "--split", "--tab", "--preview", "--no-focus"])?;
 			let place = match (args.value("--split"), args.has("--tab"), args.has("--preview")) {
 				(None, false, false) => Place::Default,
 				(Some("right"), false, false) => Place::Right,
@@ -990,7 +993,13 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 				return Err(Fail::Usage(stencil_i18n::tr!("daemon.cli.open_takes_file").into_owned()));
 			}
 			args.check_window()?;
-			let opened = open::open(&files, place, args.has("--wait"), args.value("--window"))?;
+			let opened = open::open(
+				&files,
+				place,
+				args.has("--wait"),
+				args.has("--no-focus"),
+				args.value("--window"),
+			)?;
 			if json {
 				print_json(&opened)?;
 			}

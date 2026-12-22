@@ -18,8 +18,9 @@
 //! it) and the rest stacked after it, or in a tab of their own (`--tab`);
 //! a file already open is focused there instead, unless a split or tab is
 //! asked for. `--preview` puts one file in the tab's preview block and
-//! leaves the focus alone. `:LINE[:COL]` puts the caret there. A file a
-//! window plugin's route handled itself (`handled = true`, or a URL it
+//! leaves the focus alone; `--no-focus` leaves it alone, and the tab each
+//! window shows, for any of the placements. `:LINE[:COL]` puts the caret there.
+//! A file a window plugin's route handled itself (`handled = true`, or a URL it
 //! sent elsewhere) opens no block: the command succeeds with the blocks
 //! the other files opened.
 //!
@@ -168,14 +169,61 @@ pub enum Place {
 	Preview,
 }
 
+/// A [`Place`], and whether opening there takes the focus.
+///
+/// Leaving the focus (`--no-focus`) is a form of its own: a window from
+/// before it refuses the request rather than opening the files and taking
+/// the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Placing {
+	/// The place, as each does on its own.
+	Plain(Place),
+	/// The place, with the focus and the tab each window shows left where
+	/// they were.
+	NoFocus {
+		/// Where the files open.
+		no_focus: Place,
+	},
+}
+
+impl Placing {
+	/// `place`, leaving the focus alone when `no_focus`.
+	pub const fn new(place: Place, no_focus: bool) -> Self {
+		if no_focus {
+			Self::NoFocus { no_focus: place }
+		} else {
+			Self::Plain(place)
+		}
+	}
+
+	/// Where the files open.
+	pub const fn place(self) -> Place {
+		match self {
+			Self::Plain(place) | Self::NoFocus { no_focus: place } => place,
+		}
+	}
+
+	/// Whether the focus stays where it is, whatever the place.
+	pub const fn no_focus(self) -> bool {
+		matches!(self, Self::NoFocus { .. })
+	}
+}
+
+impl Default for Placing {
+	fn default() -> Self {
+		Self::Plain(Place::default())
+	}
+}
+
 /// What `tern open` asks a window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
 	/// The files.
 	pub files:            Vec<Target>,
-	/// Where they open.
+	/// Where they open, and whether they take the focus.
 	#[serde(default)]
-	pub place:            Place,
+	pub place:            Placing,
 	/// The pane `tern open` runs in (they open beside it).
 	#[serde(default)]
 	pub pane:             Option<u64>,
@@ -578,6 +626,7 @@ pub fn open(
 	files: &[Target],
 	place: Place,
 	wait: bool,
+	no_focus: bool,
 	window: Option<&str>,
 ) -> io::Result<Opened> {
 	let _span = tracing::debug_span!("open_files", count = files.len(), wait).entered();
@@ -586,7 +635,7 @@ pub fn open(
 		let pane = set(WINDOW_PANE_ENV).and_then(|p| p.to_str()?.parse().ok());
 		let request = Request {
 			files: files.to_vec(),
-			place,
+			place: Placing::new(place, no_focus),
 			pane,
 			wait,
 			database: None,
@@ -599,7 +648,7 @@ pub fn open(
 	let (script, near) = daemon(window)?;
 	let request = Request {
 		files: files.to_vec(),
-		place,
+		place: Placing::new(place, no_focus),
 		pane: near,
 		wait,
 		database: None,
@@ -610,7 +659,7 @@ pub fn open(
 	if let Some(opened) = relayed(&script, &request)? {
 		return Ok(opened);
 	}
-	in_daemon(script, near, files, place, wait)
+	in_daemon(script, near, files, place, wait, no_focus)
 }
 
 /// Crashes the surface view of the pane this process runs in.
@@ -649,7 +698,7 @@ pub fn crash_pane() -> io::Result<()> {
 	})?;
 	let request = Request {
 		files:            Vec::new(),
-		place:            Place::Default,
+		place:            Placing::default(),
 		pane:             Some(pane),
 		wait:             false,
 		database:         None,
@@ -729,7 +778,7 @@ pub fn transfer(transfer: Transfer) -> io::Result<Vec<String>> {
 	let set = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
 	let request = |pane| Request {
 		files: Vec::new(),
-		place: Place::Default,
+		place: Placing::default(),
 		pane,
 		wait: false,
 		database: None,
@@ -789,7 +838,7 @@ pub fn open_database(db: &Database, place: Place, window: Option<&str>) -> io::R
 		let pane = set(WINDOW_PANE_ENV).and_then(|p| p.to_str()?.parse().ok());
 		let request = Request {
 			files: Vec::new(),
-			place,
+			place: Placing::Plain(place),
 			pane,
 			wait: false,
 			database: Some(db.clone()),
@@ -909,8 +958,9 @@ fn in_daemon(
 	files: &[Target],
 	place: Place,
 	wait: bool,
+	no_focus: bool,
 ) -> io::Result<Opened> {
-	let blocks = script.open(files, place, near)?;
+	let blocks = script.open(files, place, near, no_focus)?;
 	let launched = !script.viewed();
 	if launched {
 		let dir = files
@@ -1007,7 +1057,7 @@ mod tests {
 	fn a_transfer_request_round_trips_as_json() {
 		let request = Request {
 			files:            Vec::new(),
-			place:            Place::Default,
+			place:            Placing::default(),
 			pane:             Some(4),
 			wait:             false,
 			database:         None,
@@ -1032,6 +1082,20 @@ mod tests {
 		let request = Request { activation_token: Some(String::from("kwin-1")), ..request };
 		let json = serde_json::to_string(&request).expect("encoded");
 		assert_eq!(serde_json::from_str::<Request>(&json).expect("decoded"), request);
+	}
+
+	/// A window from before `--no-focus` reads `place` as a bare [`Place`]:
+	/// it must refuse such a request, not open the files and take the focus.
+	#[test]
+	fn an_older_window_reads_every_place_but_refuses_no_focus() {
+		for place in [Place::Default, Place::Right, Place::Down, Place::Tab, Place::Preview] {
+			let plain = serde_json::to_value(Placing::new(place, false)).expect("encoded");
+			assert_eq!(serde_json::from_value::<Place>(plain).expect("an old window"), place);
+			let kept = serde_json::to_value(Placing::new(place, true)).expect("encoded");
+			assert!(serde_json::from_value::<Place>(kept.clone()).is_err(), "{kept}");
+			let read = serde_json::from_value::<Placing>(kept).expect("decoded");
+			assert_eq!((read.place(), read.no_focus()), (place, true));
+		}
 	}
 
 	#[tokio::test]

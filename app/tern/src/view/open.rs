@@ -21,11 +21,11 @@ use super::{
 	services::Capability,
 };
 use crate::{
-	daemon::open::{Incoming, Place, Replier, Reply, Request, Transfer, Watch},
+	daemon::open::{Incoming, Place, Placing, Replier, Reply, Request, Transfer, Watch},
 	plugins::Origin,
 	session::{
 		Pane,
-		file::{FileRef, Open, Where},
+		file::{FileRef, Focus, Open, Where},
 		hosts::{self, HostId},
 	},
 };
@@ -102,12 +102,14 @@ fn answer(app: &mut Tern, host: HostId, Incoming { request, mut reply }: Incomin
 			return;
 		},
 	};
-	// A preview leaves the focus where it is, and another machine's token
-	// means nothing to this one's compositor. With no block shown, a route
-	// took the files: whether a URL it chose opened in this window or in the
-	// browser is not known here, so the window stays where it is.
+	// A preview or `--no-focus` leaves the focus where it is, and another
+	// machine's token means nothing to this one's compositor. With no block
+	// shown, a route took the files: whether a URL it chose opened in this
+	// window or in the browser is not known here, so the window stays where it
+	// is.
 	if let Some(token) = request.activation_token
-		&& request.place != Place::Preview
+		&& request.place.place() != Place::Preview
+		&& !request.place.no_focus()
 		&& !watches.is_empty()
 		&& hosts::on_this_machine(host)
 	{
@@ -157,8 +159,9 @@ fn start_transfer(app: &mut Tern, host: HostId, transfer: Transfer, mut reply: R
 /// Opens `request`'s files on host `host`: the first beside the pane that
 /// asked (a file already open is focused instead, unless a split or tab is
 /// asked for), the rest stacked after it; the first takes focus unless it
-/// is a preview. A plugin route may open a plugin block instead, or handle
-/// a file itself (no block shows it then). The blocks, each with its file.
+/// is a preview or the request says `--no-focus`. A plugin route may open a
+/// plugin block instead, or handle a file itself (no block shows it then). The
+/// blocks, each with its file.
 fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, String> {
 	let _span = tracing::debug_span!("open_request", count = request.files.len()).entered();
 	if let Some(why) = &request.crash {
@@ -174,7 +177,7 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 		if let Some(beside) = request.pane.filter(|&p| app.session.pane(p).is_some()) {
 			app.session.focus(beside);
 		}
-		let how = match request.place {
+		let how = match request.place.place() {
 			Place::Tab => Where::Tab,
 			Place::Down => Where::Below,
 			Place::Right => Where::Beside,
@@ -195,19 +198,21 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 			)
 		});
 	}
-	if request.place == Place::Preview && request.files.len() > 1 {
+	let (place, no_focus) = (request.place.place(), request.place.no_focus());
+	if place == Place::Preview && request.files.len() > 1 {
 		return Err(tr!("stage.open.a_preview_shows_one_file").into_owned());
 	}
 	let near = request.pane.filter(|&p| app.session.pane(p).is_some());
 	// A preview keeps the focus where the user has it: the asking pane is
 	// focused only to place the block beside it, in its own tab and session.
-	let kept = (request.place == Place::Preview)
+	// `--no-focus` places its blocks without focusing anything.
+	let kept = (place == Place::Preview && !no_focus)
 		.then(|| app.session.focus_id())
 		.flatten();
 	let mut blocks: Vec<Watch> = Vec::with_capacity(request.files.len());
 	for target in &request.files {
 		let file = FileRef { host, path: target.path.clone().into() };
-		let how = match (request.place, blocks.len()) {
+		let how = match (place, blocks.len()) {
 			(Place::Preview, _) => Where::Preview,
 			(Place::Default, _) if !app.session.blocks_showing(&file).is_empty() => Where::Default,
 			(Place::Tab, 0) => Where::Tab,
@@ -216,11 +221,17 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 			_ => Where::Below,
 		};
 		// Beside the pane that asked, then after the block before.
-		if let Some(beside) = blocks.last().map(|w| w.block).or(near) {
-			app.session.focus(beside);
-		}
+		let beside = blocks.last().map(|w| w.block).or(near);
+		let focus = if no_focus {
+			Focus::Keep(beside)
+		} else {
+			if let Some(beside) = beside {
+				app.session.focus(beside);
+			}
+			Focus::Take
+		};
 		let open = Open { file, line: target.line, col: target.col, how };
-		match file::open_from(app, open, Origin::Cli) {
+		match file::open_from_with(app, open, Origin::Cli, focus) {
 			file::Opened::Block(id) => blocks.push(Watch::new(id, &target.path)),
 			// A plugin's route took it: nothing more for Tern to open.
 			file::Opened::Routed => {},
@@ -232,7 +243,10 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 			},
 		}
 	}
-	if request.place != Place::Preview
+	if no_focus {
+		return Ok(blocks);
+	}
+	if place != Place::Preview
 		&& let Some(first) = blocks.first()
 	{
 		app.session.focus(first.block);
@@ -307,6 +321,18 @@ mod tests {
 			if req.origin == "cli" and string.find(req.path, "route%-test$") then
 				return { handled = true }
 			end
+			if req.origin == "cli" and string.find(req.path, "url%-test$") then
+				return { url = "https://example.invalid/" }
+			end
+			if req.origin == "cli" and string.find(req.path, "over%-test$") then
+				return { path = (req.path:gsub("over%-test$", "plain.txt")), how = "over" }
+			end
+			if req.origin == "cli" and string.find(req.path, "replace%-test$") then
+				return { path = (req.path:gsub("replace%-test$", "page.html")), how = "replace" }
+			end
+			if req.origin == "cli" and string.find(req.path, "glimpse%-test$") then
+				return { path = (req.path:gsub("glimpse%-test$", "plain.txt")), how = "glimpse" }
+			end
 			return nil
 		end)
 	"#;
@@ -343,7 +369,7 @@ mod tests {
 				.iter()
 				.map(|p| Target { path: p.to_string_lossy().into_owned(), line: None, col: None })
 				.collect(),
-			place: Place::Default,
+			place: Placing::default(),
 			pane: None,
 			wait,
 			database: None,
@@ -417,8 +443,9 @@ mod tests {
 	}
 
 	/// The window raises itself only for an open that carries a token and
-	/// showed a file: never without one, for a preview, or when nothing
-	/// opened, and a failed open leaves no token for a later one.
+	/// showed a file: never without one, for a preview or
+	/// `--no-focus`, or when nothing opened, and a failed open leaves no token
+	/// for a later one.
 	#[test]
 	fn only_an_open_with_a_token_that_shows_a_file_raises_the_window() {
 		let (mut app, _routed, plain, [files, _plugin]) = window();
@@ -438,11 +465,293 @@ mod tests {
 		let failed = Request { database: Some(broken), ..request(&[], false) };
 		send(&mut app, with_token(failed)).expect_err("nothing to open");
 		tern_open(&mut app, &[&plain], false).expect("opens");
-		let preview = Request { place: Place::Preview, ..request(&[&plain], false) };
+		let preview = Request { place: Placing::Plain(Place::Preview), ..request(&[&plain], false) };
 		send(&mut app, with_token(preview)).expect("previews");
+		let unfocused =
+			Request { place: Placing::new(Place::Default, true), ..request(&[&plain], false) };
+		send(&mut app, with_token(unfocused)).expect("opens");
 		assert_eq!(activations(&app), Vec::<bool>::new());
 
 		send(&mut app, with_token(request(&[&plain], false))).expect("opens");
 		assert_eq!(activations(&app), [true]);
+	}
+
+	/// The request the command sends for `paths`, decoded from JSON (`extra`
+	/// holds the fields under test).
+	fn request_of(paths: &[&PathBuf], extra: serde_json::Value) -> Request {
+		let files: Vec<_> = paths
+			.iter()
+			.map(|p| serde_json::json!({ "path": p.to_string_lossy() }))
+			.collect();
+		let mut request = serde_json::json!({ "files": files, "pane": null });
+		request
+			.as_object_mut()
+			.expect("an object")
+			.extend(extra.as_object().expect("an object").clone());
+		serde_json::from_value(request).expect("a request")
+	}
+
+	/// `open` of `paths` on this machine, the blocks it answers with.
+	fn opened_by(app: &mut Tern, paths: &[&PathBuf], extra: serde_json::Value) -> Vec<u64> {
+		open(app, &request_of(paths, extra), hosts::LOCAL)
+			.expect("opened")
+			.iter()
+			.map(|w| w.block)
+			.collect()
+	}
+
+	/// What an open that takes no focus leaves alone.
+	#[derive(Debug, PartialEq)]
+	struct Kept {
+		shown:    Option<u64>,
+		focus:    Option<u64>,
+		summoned: Vec<u64>,
+		/// Each tab's focused block.
+		tabs:     Vec<(u64, u64)>,
+	}
+
+	fn kept(app: &Tern) -> Kept {
+		Kept {
+			shown:    app.session.tab().map(|t| t.id),
+			focus:    app.session.focus_id(),
+			summoned: app.session.summoned().to_vec(),
+			tabs:     app.session.tabs.iter().map(|t| (t.id, t.focus)).collect(),
+		}
+	}
+
+	/// `app` still holds what `before` held, new tabs aside.
+	fn assert_kept(app: &Tern, before: &Kept) {
+		let after = kept(app);
+		assert_eq!(after.shown, before.shown, "the same tab shows");
+		assert_eq!(after.focus, before.focus, "the focus stayed");
+		assert_eq!(after.summoned, before.summoned, "the summoned panes stayed");
+		for tab in &before.tabs {
+			assert!(after.tabs.contains(tab), "tab {} kept its focused block {}", tab.0, tab.1);
+		}
+	}
+
+	/// `--no-focus` opens the file where its placement says but leaves the
+	/// tab shown and every tab's focused block as they were, also when the
+	/// request comes from a pane of a tab that is not shown; without it the
+	/// new block takes the focus.
+	#[test]
+	fn a_no_focus_open_leaves_the_focus_where_it_was() {
+		let (mut app, _routed, plain, _dirs) = window();
+		let other = plain.with_file_name("other.txt");
+		std::fs::write(&other, "other\n").expect("write");
+		let before = kept(&app);
+
+		let tab =
+			opened_by(&mut app, &[&plain], serde_json::json!({ "place": { "no_focus": "tab" } }));
+		assert_eq!(tab.len(), 1, "one block opened");
+		assert_eq!(app.session.blocks_showing(&FileRef::local(&plain)), tab, "the file opened");
+		assert_eq!(app.session.tabs.len(), before.tabs.len() + 1, "in a tab of its own");
+		assert_kept(&app, &before);
+
+		// From a pane of the tab that is not shown: its focused block stays too.
+		let background = kept(&app);
+		let split = opened_by(
+			&mut app,
+			&[&other],
+			serde_json::json!({ "place": { "no_focus": "right" }, "pane": tab[0] }),
+		);
+		assert_eq!(split.len(), 1, "one block opened");
+		assert_eq!(app.session.blocks_showing(&FileRef::local(&other)), split, "the file opened");
+		assert_eq!(kept(&app), background, "no tab changed its shown or focused block");
+
+		let third = plain.with_file_name("third.txt");
+		std::fs::write(&third, "third\n").expect("write");
+		let focused = opened_by(&mut app, &[&third], serde_json::json!({ "place": "tab" }));
+		assert_eq!(app.session.focus_id(), focused.first().copied(), "a plain open takes the focus");
+	}
+
+	/// Three tabs: A shown, B asking, C holding the file in a block it does
+	/// not have focused. Reopening it from B moves no tab's focus and shows
+	/// no other tab, where without `--no-focus` the open reveals it in C.
+	#[test]
+	fn a_no_focus_open_of_an_unfocused_block_in_a_third_tab_leaves_every_tabs_focus() {
+		let (mut app, _routed, plain, _dirs) = window();
+		let other = plain.with_file_name("other.txt");
+		let third = plain.with_file_name("third.txt");
+		std::fs::write(&other, "other\n").expect("write");
+		std::fs::write(&third, "third\n").expect("write");
+		let asking =
+			opened_by(&mut app, &[&plain], serde_json::json!({ "place": { "no_focus": "tab" } }));
+		let holding =
+			opened_by(&mut app, &[&other], serde_json::json!({ "place": { "no_focus": "tab" } }));
+		let unfocused = opened_by(
+			&mut app,
+			&[&third],
+			serde_json::json!({ "place": { "no_focus": "right" }, "pane": holding[0] }),
+		);
+		let [shown, asked, held] = [
+			app.session.tab().map(|t| t.id).expect("a tab"),
+			app.session
+				.tab_of(asking[0])
+				.map(|at| app.session.tabs[at].id)
+				.expect("a tab"),
+			app.session
+				.tab_of(holding[0])
+				.map(|at| app.session.tabs[at].id)
+				.expect("a tab"),
+		];
+		assert!(shown != asked && asked != held && shown != held, "three tabs");
+		let held_at = app.session.tab_of(holding[0]).expect("a tab");
+		assert!(app.session.tabs[held_at].holds(unfocused[0]), "beside the first block there");
+		assert_eq!(app.session.tabs[held_at].focus, holding[0], "which has the focus");
+		let before = kept(&app);
+
+		let again = opened_by(
+			&mut app,
+			&[&third],
+			serde_json::json!({ "place": { "no_focus": "default" }, "pane": asking[0] }),
+		);
+		assert_eq!(again, unfocused, "the block showing it is the one reported");
+		assert_kept(&app, &before);
+		assert_eq!(kept(&app).tabs, before.tabs, "no tab's focused block moved");
+
+		let revealed = opened_by(&mut app, &[&third], serde_json::json!({ "pane": asking[0] }));
+		assert_eq!(revealed, unfocused);
+		assert_eq!(app.session.focus_id(), Some(unfocused[0]), "a plain open reveals it");
+	}
+
+	/// A plugin route that sends a `--no-focus` open to a URL, over the focused
+	/// pane or in its place fails it and changes nothing, also when a block
+	/// already shows the file. One that redirects to a
+	/// glimpse shows it over the tab shown.
+	#[test]
+	fn a_no_focus_open_follows_a_plugin_route_without_taking_the_focus() {
+		let (mut app, _routed, plain, _dirs) = window();
+		let url = plain.with_file_name("url-test");
+		let glimpse = plain.with_file_name("glimpse-test");
+		let over = plain.with_file_name("over-test");
+		std::fs::write(&url, "url\n").expect("write");
+		std::fs::write(&over, "over\n").expect("write");
+		std::fs::write(&glimpse, "glimpse\n").expect("write");
+		let page = plain.with_file_name("page.html");
+		let replace = plain.with_file_name("replace-test");
+		std::fs::write(&page, "<p>page</p>\n").expect("write");
+		std::fs::write(&replace, "replace\n").expect("write");
+		opened_by(&mut app, &[&page], serde_json::json!({ "place": { "no_focus": "tab" } }));
+		let before = kept(&app);
+		let panes = app.session.panes.len();
+
+		for refused in [&url, &over, &replace] {
+			let request =
+				request_of(&[refused], serde_json::json!({ "place": { "no_focus": "default" } }));
+			assert!(open(&mut app, &request, hosts::LOCAL).is_err(), "it would act on the focus");
+			assert_eq!(kept(&app), before);
+			assert_eq!(app.session.panes.len(), panes, "nothing opened");
+		}
+
+		for place in ["default", "preview"] {
+			let shown =
+				opened_by(&mut app, &[&glimpse], serde_json::json!({ "place": { "no_focus": place } }));
+			assert_eq!(shown.len(), 1, "one block opened");
+			assert_eq!(app.session.glimpse().map(|g| g.pane), Some(shown[0]), "as a glimpse");
+			assert_eq!(app.session.blocks_showing(&FileRef::local(&plain)), shown);
+			assert_kept(&app, &before);
+		}
+	}
+
+	/// An agent blocked on a question in a tab that is not shown comes to the
+	/// middle; it keeps the keys and its place in the stack through every
+	/// kind of `--no-focus` open it asks for.
+	#[test]
+	fn a_no_focus_open_keeps_a_summoned_pane_from_a_background_tab() {
+		const BLOCKED: &[u8] = b"\x1b]7501;state=blocked:app=omp:msg=QWxsb3cgZWRpdD8=\x07";
+		let dir = tempfile::tempdir().expect("tmp");
+		let plain = dir.path().canonicalize().expect("dir").join("plain.txt");
+		let other = plain.with_file_name("other.txt");
+		let third = plain.with_file_name("third.txt");
+		for path in [&plain, &other, &third] {
+			std::fs::write(path, "text\n").expect("write");
+		}
+		let mut settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		settings.agents.summon_needs_attention = true;
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let asking = app.session.focus_id().expect("a pane");
+		let feed = stencil_term::Inbox::new();
+		let term = stencil_term::Terminal::remote(
+			stencil_term::Screen::new(80, 24),
+			crate::session::tests::Played,
+			&feed,
+		);
+		app.session.pane_mut(asking).expect("a pane").term = Some(term);
+		app.session.new_tab();
+		app.render();
+		feed.push(BLOCKED);
+		app.session.poll();
+		app.render();
+		assert!(!app.session.tab().expect("a tab").holds(asking), "it is in a tab not shown");
+		let before = kept(&app);
+		assert_eq!(before.summoned, [asking], "the waiting agent is summoned");
+		assert_eq!(before.focus, Some(asking), "the summoned pane has the keys");
+
+		let beside = opened_by(
+			&mut app,
+			&[&other],
+			serde_json::json!({ "place": { "no_focus": "right" }, "pane": asking }),
+		);
+		assert_kept(&app, &before);
+		let below = opened_by(
+			&mut app,
+			&[&third],
+			serde_json::json!({ "place": { "no_focus": "down" }, "pane": asking }),
+		);
+		assert_kept(&app, &before);
+		let own = opened_by(
+			&mut app,
+			&[&plain.with_file_name("fourth.txt")],
+			serde_json::json!({ "place": { "no_focus": "tab" }, "pane": asking }),
+		);
+		assert_kept(&app, &before);
+		let again = opened_by(
+			&mut app,
+			&[&other],
+			serde_json::json!({ "place": { "no_focus": "default" }, "pane": asking }),
+		);
+		assert_eq!(again, beside, "the block showing it is the one reported");
+		assert_kept(&app, &before);
+		assert_eq!((beside.len(), below.len(), own.len()), (1, 1, 1), "every file opened");
+		let at = app.session.tab_of(asking).expect("a tab");
+		assert!(app.session.tabs[at].holds(beside[0]) && app.session.tabs[at].holds(below[0]));
+		assert!(app.session.summoned().contains(&asking), "still summoned");
+	}
+
+	/// An open that fails leaves everything as it was and answers with the
+	/// error: here the request names a host this window has no session on.
+	#[test]
+	fn a_failed_no_focus_open_leaves_the_session_as_it_was() {
+		const MISSING_HOST: HostId = 200;
+		let (mut app, _routed, plain, _dirs) = window();
+		let other = plain.with_file_name("other.txt");
+		std::fs::write(&other, "other\n").expect("write");
+		let tab =
+			opened_by(&mut app, &[&plain], serde_json::json!({ "place": { "no_focus": "tab" } }));
+		let before = kept(&app);
+		let (panes, tabs) = (app.session.panes.len(), app.session.tabs.len());
+
+		let request = request_of(
+			&[&other],
+			serde_json::json!({ "place": { "no_focus": "right" }, "pane": tab[0] }),
+		);
+		let Err(message) = open(&mut app, &request, MISSING_HOST) else {
+			panic!("a host without a session cannot open the file");
+		};
+		assert!(message.contains(&*other.to_string_lossy()), "the error names the file: {message}");
+		assert_eq!(kept(&app), before, "the shown tab, the focus and every tab's focused block");
+		assert_eq!(
+			(app.session.panes.len(), app.session.tabs.len()),
+			(panes, tabs),
+			"nothing opened"
+		);
+		assert!(
+			app.session
+				.blocks_showing(&FileRef::local(&other))
+				.is_empty()
+		);
 	}
 }

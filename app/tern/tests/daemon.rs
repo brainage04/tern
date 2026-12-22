@@ -748,7 +748,7 @@ fn tern_ls_lists_the_blocks_a_session_parks_file_blocks_too_and_not_as_detached(
 	let path = path.display().to_string();
 	let target = Target { path: path.clone(), line: None, col: None };
 	let file = script
-		.open(&[target], Place::Right, Some(work.block))
+		.open(&[target], Place::Right, Some(work.block), false)
 		.expect("opens")[0];
 	// The window parks the shell, then the file, as its Park pane does.
 	eventually("the window holding both blocks", || {
@@ -793,6 +793,64 @@ fn tern_ls_lists_the_blocks_a_session_parks_file_blocks_too_and_not_as_detached(
 		.and_then(|s| s.iter().find(|s| s["name"] == "work"))
 		.expect("work in the JSON");
 	assert_eq!(work_json["parked"][0]["id"], shell, "`tern ls --json` carries them");
+}
+
+/// The daemon places a `--no-focus` split itself when no window takes the
+/// open: the tab it lands in keeps its zoom and its focused block.
+#[test]
+fn a_no_focus_open_without_a_window_to_take_it_keeps_the_tab_as_it_was() {
+	use tern::{
+		daemon::open::{Place, Target},
+		session::Session,
+		settings::Settings,
+	};
+
+	let d = daemon_with("open-kept", &[("SHELL", "/bin/sh")]);
+	let mut window = Session::new(Settings::default(), PathBuf::from("/tmp"), true);
+	let (client, welcome) = connect(&d.socket);
+	window.attach(client, welcome);
+	let mut script = Script::connect_in(&d.socket, "").expect("a script");
+	let work = script
+		.new_session("work", &Launch::default())
+		.expect("a session");
+	let shell = script
+		.split(work.block, Axis::Row, &Launch::default())
+		.expect("a split")
+		.block;
+	eventually("the window holding both blocks", || {
+		let _ = window.poll();
+		window.tab_of(shell).map(drop)
+	});
+	window.focus(shell);
+	window.toggle_zoom();
+	let tab = |script: &Script| {
+		let tree = script.tree();
+		let session = tree.sessions.into_iter().find(|s| s.name == "work")?;
+		session
+			.tabs
+			.into_iter()
+			.find(|t| t.blocks.iter().any(|b| b.id == shell))
+	};
+	let before = eventually("the zoomed tab", || {
+		let _ = window.poll();
+		window.publish();
+		script.reload().ok()?;
+		tab(&script).filter(|t| t.zoomed)
+	});
+
+	let dir = tempfile::tempdir().expect("a directory");
+	let path = dir.path().join("kept.txt");
+	std::fs::write(&path, "kept\n").expect("a file");
+	let target = Target { path: path.display().to_string(), line: None, col: None };
+	let file = script
+		.open(&[target], Place::Right, Some(shell), true)
+		.expect("opens")[0];
+	let after = tab(&script).expect("the tab");
+	assert!(after.blocks.iter().any(|b| b.id == file), "the file opened in the tab");
+	assert!(after.zoomed, "still zoomed");
+	let focused =
+		|t: &tern::daemon::script::TabView| t.blocks.iter().find(|b| b.focused).map(|b| b.id);
+	assert_eq!((focused(&before), focused(&after)), (Some(shell), Some(shell)));
 }
 
 #[test]

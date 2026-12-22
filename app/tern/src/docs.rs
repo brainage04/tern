@@ -284,7 +284,7 @@ fn pane(words: &[String]) -> ExitCode {
 		let path = page
 			.map_or_else(|| crate::manual::contents(&root), |page| crate::manual::file(&root, page));
 		let target = Target { path: path.to_string_lossy().into_owned(), line, col: None };
-		open::open(&[target], Place::Default, false, None)
+		open::open(&[target], Place::Default, false, false, None)
 	});
 	match opened {
 		Ok(_) => ExitCode::SUCCESS,

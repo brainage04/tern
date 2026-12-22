@@ -1744,8 +1744,8 @@ impl Script {
 	/// beside block `near` (else the focused block of the tab shown; with
 	/// no tab, in a tab of their own): the first where `place` says, the
 	/// rest stacked after it. The first takes focus and every window shows
-	/// it, unless it is a preview. Returns the blocks, in the order of
-	/// `files`.
+	/// it, unless it is a preview or `no_focus` (`--no-focus`). Returns the
+	/// blocks, in the order of `files`.
 	///
 	/// # Errors
 	/// When `--preview` names several files, or the daemon does not answer.
@@ -1754,12 +1754,13 @@ impl Script {
 		files: &[Target],
 		place: open::Place,
 		near: Option<u64>,
+		no_focus: bool,
 	) -> io::Result<Vec<u64>> {
 		if place == open::Place::Preview && files.len() > 1 {
 			return Err(invalid("a preview shows one file"));
 		}
 		let settings = crate::settings::Settings::load();
-		self.commit(&[], |s| s.place_files(files, place, near, &settings))
+		self.commit(&[], |s| s.place_files(files, place, near, no_focus, &settings))
 	}
 
 	/// Puts `files` in file blocks in the structure as [`Script::open`]
@@ -1772,6 +1773,7 @@ impl Script {
 		files: &[Target],
 		place: open::Place,
 		near: Option<u64>,
+		no_focus: bool,
 		settings: &crate::settings::Settings,
 	) -> io::Result<Vec<u64>> {
 		use open::Place as P;
@@ -1780,6 +1782,13 @@ impl Script {
 		let anchor = near
 			.filter(|&p| s.tab_of(p).is_some())
 			.or_else(|| s.shown_tab_of(s.space).map(|at| s.tabs[at].focus));
+		// A split leaves the zoom of the tab it lands in.
+		let zoomed = anchor
+			.filter(|_| no_focus)
+			.and_then(|a| s.tab_of(a))
+			.map(|at| &s.tabs[at])
+			.filter(|tab| tab.zoomed)
+			.map(|tab| tab.id);
 		let mut blocks = Vec::with_capacity(files.len());
 		let mut last: Option<u64> = None;
 		for target in files {
@@ -1896,9 +1905,18 @@ impl Script {
 			blocks.push(id);
 		}
 		if place != P::Preview
+			&& !no_focus
 			&& let Some(&first) = blocks.first()
 		{
 			self.structure.focus(first);
+		}
+		if let Some(tab) = self
+			.structure
+			.tabs
+			.iter_mut()
+			.find(|tab| Some(tab.id) == zoomed)
+		{
+			tab.zoomed = true;
 		}
 		Ok(blocks)
 	}

@@ -112,6 +112,9 @@ them is an error: `a route decision sets block, url, path or handled = true`.
 | `{path = "…", how? = …}` | Opens that path with the built-in open, placed by `how` when given, else by `req.how`. | Opens that path in a file block on the pane's host, placed by `how` when given, else in the default place (beside the pane with ⌥). |
 | `{handled = true}` | Nothing else runs. `tern open` succeeds without a block for that file (`--wait` doesn't wait on it); its other files open as usual. | Nothing else runs. |
 
+`tern open --no-focus` fails on a `url` decision, because following a URL takes
+the focus, and on a `how` of `replace` or `over`, which act on the focused pane.
+
 A `how` in a decision that isn't one of the seven names is an error. A
 `block` kind must be a block type of a Ready plugin on the host the block
 opens on: the file's for `tern.route.open`, the link's pane's for

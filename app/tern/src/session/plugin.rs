@@ -40,7 +40,7 @@ use web_time::Instant;
 
 use super::{
 	Axis, Session, Toast,
-	file::Where,
+	file::{Focus, Slot, Where},
 	hosts::{self, HostId},
 };
 #[cfg(desktop)]
@@ -179,12 +179,41 @@ impl Session {
 		cwd: Option<PathBuf>,
 		how: Where,
 	) -> Option<u64> {
+		self.plugin_block(host, kind, args, cwd, how, Focus::Take)
+	}
+
+	/// [`Self::new_plugin_block`] that, for [`Focus::Keep`], places the block
+	/// without taking the focus ([`Self::place_kept`]); `None` as well when
+	/// `how` has no slot there.
+	fn plugin_block(
+		&mut self,
+		host: HostId,
+		kind: &str,
+		args: Vec<String>,
+		cwd: Option<PathBuf>,
+		how: Where,
+		focus: Focus,
+	) -> Option<u64> {
 		let plugin = self.plugin_pane(host, kind, args)?;
 		let cwd = cwd.unwrap_or_else(|| match host {
 			_ if host == self.current_host() => self.start_dir(),
 			hosts::LOCAL => self.local_home(),
 			_ => hosts::remote_home(),
 		});
+		if let Focus::Keep(near) = focus {
+			let anchor = self.kept_anchor(host, near)?;
+			let slot = match how {
+				_ if plugin.fullscreen => Some(Slot::Tab),
+				Where::Glimpse => None,
+				how => Some(how.slot()?),
+			};
+			let id = self.add_pane_on(host, cwd, None, Some(plugin), None);
+			match slot {
+				Some(slot) => self.place_kept(anchor, id, slot),
+				None => self.place_kept_glimpse(anchor, id),
+			}
+			return Some(id);
+		}
 		// A tab's entire layout belongs to one host. Resolve the requested
 		// placement only after restoring that host's current session.
 		self.switch_host(host);
@@ -299,7 +328,21 @@ impl Session {
 		cwd: Option<PathBuf>,
 		how: Where,
 	) -> Option<u64> {
-		let id = self.new_plugin_block(host, kind, args, cwd, how);
+		self.routed_plugin_block_with(host, kind, args, cwd, how, Focus::Take)
+	}
+
+	/// [`Self::routed_plugin_block`] with `focus` saying whether the block
+	/// takes the focus ([`Focus`]).
+	pub fn routed_plugin_block_with(
+		&mut self,
+		host: HostId,
+		kind: &str,
+		args: Vec<String>,
+		cwd: Option<PathBuf>,
+		how: Where,
+		focus: Focus,
+	) -> Option<u64> {
+		let id = self.plugin_block(host, kind, args, cwd, how, focus);
 		if id.is_none() {
 			let name = self.host(host).map_or("this host", |h| h.name.as_str());
 			tracing::warn!(host, kind, "no plugin block type for a route decision");

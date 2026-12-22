@@ -1317,6 +1317,75 @@ fn workspace_symbols_jump_to_the_symbol() {
 	assert_eq!(opened.goto.map(|(line, _)| line), Some(2));
 }
 
+/// An open that takes no focus leaves the editor where it was: no entry in
+/// the jump history, also when it goes to a line. One that takes the focus
+/// records where the editor was.
+#[test]
+fn an_open_that_keeps_the_focus_leaves_the_jump_history_alone() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, block) = window_on(&hub, dir.path());
+	let other = file_in(dir.path(), "other.md", "one\ntwo\n");
+	let third = file_in(dir.path(), "third.md", "three\n");
+	let before = app.files.jumps.entries().to_vec();
+
+	let kept = Open { line: Some(2), ..Open::new(other, Where::Tab) };
+	let opened = open_from_with(&mut app, kept, plugins::Origin::Link, Focus::Keep(Some(block)))
+		.block()
+		.expect("opened");
+	assert_ne!(opened, block, "a block of its own");
+	assert_eq!(app.session.focus_id(), Some(block), "the focus stayed");
+	assert_eq!(app.files.jumps.entries(), before, "no jump recorded");
+
+	open(&mut app, Open::new(third, Where::Tab)).expect("opened");
+	assert_eq!(
+		app.files.jumps.entries().len(),
+		before.len() + 1,
+		"an open that takes the focus records one"
+	);
+}
+
+/// An HTML page opened without taking the focus into another session's tab
+/// starts in that session's website data store, not the one shown. In place
+/// of a pane it can't open so, though a block shows it already.
+#[test]
+fn a_page_opened_keeping_the_focus_uses_its_own_sessions_store() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _block) = window_on(&hub, dir.path());
+	app.session.settings.browser_data = crate::settings::BrowserData::Session;
+	let shown = app.session.current_space().id;
+	app.session.new_space(None);
+	let background = app.session.focus_id().expect("a pane");
+	app.session.switch_space(shown);
+	let page = file_in(dir.path(), "page.html", "<html></html>\n");
+	let folder = dir.path();
+	let expected = app.session.page_profile_of(background, folder, LOCAL);
+	assert_ne!(expected, app.session.new_page_profile(folder, LOCAL), "the sessions differ");
+
+	let opened = open_from_with(
+		&mut app,
+		Open::new(page.clone(), Where::Tab),
+		plugins::Origin::Link,
+		Focus::Keep(Some(background)),
+	)
+	.block()
+	.expect("opened");
+	assert_eq!(app.session.current_space().id, shown, "the session shown stayed");
+	until(&mut app, "the page", |app| app.session.pane(opened).and_then(Pane::page).is_some());
+	let bound = app
+		.session
+		.pane(opened)
+		.and_then(Pane::page)
+		.expect("a page");
+	assert_eq!(bound.profile, expected, "the store of the session it opened in");
+
+	let replace = Open::new(page, Where::Replace(background));
+	let keep = Focus::Keep(Some(background));
+	let replaced = open_from_with(&mut app, replace, plugins::Origin::Link, keep).block();
+	assert_eq!(replaced, None, "it would act on the pane");
+}
+
 /// One block holds a document on each of two files, each saving its
 /// own file.
 #[test]

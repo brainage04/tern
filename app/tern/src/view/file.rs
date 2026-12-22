@@ -55,7 +55,7 @@ use super::{
 	reactive::{self, Change, Phase, Reaction},
 	services::Capability,
 };
-pub use crate::session::file::{FileRef, Open, Where};
+pub use crate::session::file::{FileRef, Focus, Open, Where};
 use crate::{
 	daemon::client::Client,
 	files::{
@@ -255,7 +255,9 @@ pub(super) use opening::open_source;
 use opening::*;
 #[cfg(native)]
 pub use opening::{Held, open_held};
-pub use opening::{associations, goto, moved, open, open_files, open_from, removed};
+pub use opening::{
+	associations, goto, moved, open, open_files, open_from, open_from_with, removed,
+};
 use paste::*;
 pub use paste::{paste_markdown_image, pasted_markdown, takes_markdown};
 #[cfg(desktop)]
