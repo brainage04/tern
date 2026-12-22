@@ -9,13 +9,15 @@
 //! - an item whose content changes (a new `stamp`) keeps its last measurement
 //!   as its extent until it is laid out again;
 //! - a new layout constraint (a width or font change, [`Extents::invalidate`])
-//!   leaves every measurement standing, as an inexact one;
+//!   leaves every measurement standing, as an inexact one; in a wider box it
+//!   stands in at its share of the width ([`Extents::constrain`]), so text
+//!   wrapped in a narrow box doesn't keep that height;
 //! - items reordered, inserted or removed around it keep theirs by key;
 //! - an element remounted inside a virtualized item takes ownership of its
 //!   nested list's existing model again (`crate::memo`).
 //!
-//! So an extent only ever moves from one laid-out height to another, never
-//! back to an estimate, and windows picked by it do not depend on how
+//! So an extent only ever follows laid-out heights, never goes back to an
+//! estimate, and windows picked by it do not depend on how
 //! often their items were mounted. [`Extents::exact`] tells whether an
 //! item's extent was laid out under the current content and constraint.
 //!
@@ -28,7 +30,7 @@
 //! Positions are Fenwick sums: changing one item's extent, the top of an
 //! item, the total and the items a pixel interval reaches cost O(log n)
 //! (searches O(log² n)), however long the sequence; only a change of the
-//! order, the length or the gap costs a rebuild.
+//! order, the length, the gap or the width costs a rebuild.
 //!
 //! # Example
 //!
@@ -69,6 +71,23 @@ struct Measure {
 	/// It was laid out with a box: one without (`display: none`) takes no
 	/// room, nor the gap after it ([`Extents::record_none`]).
 	boxed: bool,
+	/// Its extent (px) as laid out, which `px` is a share of in a wider box.
+	laid:  f32,
+	/// The width (px) it was laid out at, when a constraint gave one.
+	width: Option<f32>,
+}
+
+impl Measure {
+	/// It as it stands in at `width`, in lines of `line` px: in a wider box
+	/// than it was laid out in, its box takes the same area, but no less
+	/// than a line.
+	fn at(self, width: f32, line: f32) -> Self {
+		let Some(was) = self.width.filter(|&was| was < width) else {
+			return Self { px: self.laid, ..self };
+		};
+		let height = self.laid - self.after;
+		Self { px: self.after + (height * was / width).max(line).min(height), ..self }
+	}
 }
 
 /// One item of an [`Extents`].
@@ -327,6 +346,12 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 	/// Takes `width` and `line` (px) as the layout constraint, invalidating
 	/// the measurements when either changed; true when it did.
 	pub fn constrain(&mut self, width: f32, line: f32) -> bool {
+		self.constrain_holding(width, line, &[])
+	}
+
+	/// [`Self::constrain`] with the items at `held` keeping their extents:
+	/// boxes mounted out of the window, which nothing measures again.
+	pub(crate) fn constrain_holding(&mut self, width: f32, line: f32, held: &[usize]) -> bool {
 		if !width.is_finite() || !line.is_finite() {
 			return false;
 		}
@@ -334,12 +359,35 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		if self.bound == Some(bound) {
 			return false;
 		}
-		let first = self.bound.is_none();
-		self.bound = Some(bound);
-		if !first {
-			self.invalidate();
+		let Some([was, _]) = self.bound.replace(bound) else {
+			return false;
+		};
+		self.invalidate();
+		if was == bound[0] {
+			return true;
 		}
-		!first
+		let mut moved = false;
+		for (index, item) in self.items.iter_mut().enumerate() {
+			let Some(measure) = item.measure.as_mut().filter(|_| !held.contains(&index)) else {
+				continue;
+			};
+			let next = measure.at(width, line);
+			moved |= next.px != measure.px;
+			*measure = next;
+		}
+		if moved {
+			self.rebuild();
+		}
+		true
+	}
+
+	/// The width (px) items are laid out at ([`Self::constrain`]), once the
+	/// container has one.
+	fn width(&self) -> Option<f32> {
+		self
+			.bound
+			.map(|[width, _]| f32::from_bits(width))
+			.filter(|&w| w > 0.0)
 	}
 
 	/// The current constraint's count, from 1.
@@ -592,7 +640,15 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		};
 		let px = px.max(-self.gap);
 		let moved = (item.extent() - px).abs() >= 0.5;
-		let measure = Measure { px, after, epoch, stamp: item.stamp, boxed: true };
+		let measure = Measure {
+			px,
+			after,
+			epoch,
+			stamp: item.stamp,
+			boxed: true,
+			laid: px,
+			width: self.width(),
+		};
 		self.update(index, |item| item.measure = Some(measure));
 		moved
 	}
@@ -611,7 +667,15 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		let epoch = self.epoch;
 		let item = &self.items[i];
 		let moved = item.extent() >= 0.5 || (item.takes_room() && self.gap > 0.0);
-		let measure = Measure { px: 0.0, after: 0.0, epoch, stamp: item.stamp, boxed: false };
+		let measure = Measure {
+			px: 0.0,
+			after: 0.0,
+			epoch,
+			stamp: item.stamp,
+			boxed: false,
+			laid: 0.0,
+			width: None,
+		};
 		self.update(i, |item| item.measure = Some(measure));
 		moved
 	}
@@ -861,17 +925,49 @@ mod tests {
 		assert_eq!(list.laid_out_in(0), 1, "still laid out at the same width");
 		assert_eq!(list.laid_out_in(1), 0, "never laid out");
 		assert!(!list.set_estimate(&0, 3.0), "a measured item ignores estimates");
-		// A new constraint: inexact, same extent.
+		// A new constraint: inexact, its share of the width.
 		assert!(!list.constrain(100.0, 17.0), "the first constraint invalidates nothing");
 		list.record(&0, 70.0, 0.0);
 		assert!(list.exact(0));
 		assert!(list.constrain(200.0, 17.0));
-		assert_eq!(list.extent(0), 70.0);
+		assert_eq!(list.extent(0), 35.0);
 		assert!(!list.exact(0));
 		assert_eq!(list.laid_out_in(0), 1, "not laid out at the new width yet");
 		list.record(&0, 60.0, 0.0);
 		assert!(list.exact(0));
 		assert_eq!(list.laid_out_in(0), 2);
+	}
+
+	#[test]
+	fn sizes_from_a_narrow_box_shrink_in_a_wider_one() {
+		let mut list = list(5);
+		list.constrain(100.0, 20.0);
+		list.record(&0, 1016.0, 16.0);
+		list.record(&1, 26.0, 0.0);
+		list.record(&2, 8.0, 0.0);
+		list.record_none(&3);
+		let extents = |list: &Extents<u32>| [0, 1, 2, 3, 4].map(|i| list.extent(i));
+		let narrow = [1016.0, 26.0, 8.0, 0.0, 10.0];
+		assert_eq!(extents(&list), narrow);
+		// The margin stays, a line is the least, an estimate is left alone.
+		list.constrain(1000.0, 20.0);
+		assert_eq!(extents(&list), [116.0, 20.0, 8.0, 0.0, 10.0]);
+		assert_eq!(list.total(), 154.0);
+		assert!(!list.exact(0), "laid out again once it mounts");
+		list.constrain(1000.0, 30.0);
+		assert_eq!(extents(&list), [116.0, 20.0, 8.0, 0.0, 10.0]);
+		// However often the width changes, by what was laid out.
+		list.constrain(100.0, 20.0);
+		assert_eq!(extents(&list), narrow);
+		list.constrain(200.0, 20.0);
+		list.constrain(1000.0, 20.0);
+		assert_eq!(list.extent(0), 116.0);
+		list.record(&0, 66.0, 16.0);
+		list.constrain(500.0, 20.0);
+		assert_eq!(list.extent(0), 66.0);
+		// A box held mounted out of the window is measured by nothing.
+		list.constrain_holding(2000.0, 20.0, &[0]);
+		assert_eq!((list.extent(0), list.extent(1)), (66.0, 20.0));
 	}
 
 	#[test]
@@ -972,7 +1068,7 @@ mod tests {
 		let mut wider = list(100_000);
 		wider.constrain(500.0, 17.0);
 		wider.resume(new);
-		assert_eq!(wider.extent(0), 50.0, "stands in at another width");
+		assert_eq!(wider.extent(0), 30.0, "stands in at its share of another width");
 		assert!(!wider.exact(0));
 	}
 

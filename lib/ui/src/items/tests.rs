@@ -1341,6 +1341,33 @@ fn a_document_selection_across_widget_owned_rows_leaves_the_window_alone() {
 	assert!(selection_text(&d).contains("after"));
 }
 
+/// A paced mount can hold an item out of its window that the clip wants: no
+/// layout measures it there, so a wider box leaves its size alone.
+#[test]
+fn an_item_held_out_of_a_partly_mounted_window_keeps_its_size_in_a_wider_box() {
+	let (mut d, _s, c) = scroller(".r{height:40px}");
+	d.sync_items(c, ItemSelection::Widget, (0..5).map(|k| (k, 0)), |_, _| 40.0);
+	d.constrain_items(c, 100.0, 20.0);
+	d.flush();
+	let elements: Vec<_> = (0..5)
+		.map(|_| {
+			let el = d.create(Tag::Div);
+			d.add_class(el, "r");
+			d.append(c, el);
+			el
+		})
+		.collect();
+	d.set_mounted_items(c, 0, &elements);
+	d.flush();
+	d.pin_item(c, Some(3));
+	d.remove(elements[2]);
+	d.remove(elements[4]);
+	d.set_mounted_items_held(c, 0, &elements[..2], &[(3, elements[3])]);
+	assert!(d.wanted_items(c).contains(&3) && !d.mounted_items(c).contains(&3));
+	d.constrain_items(c, 1000.0, 20.0);
+	assert_eq!([2, 3, 4].map(|i| d.item_extent(c, i).px), [20.0, 40.0, 20.0]);
+}
+
 /// A copied container keeps only the items holding the selection's ends
 /// mounted; the app supplies the text of the covered items between them and
 /// copying joins it, a blank line around each inserted text.

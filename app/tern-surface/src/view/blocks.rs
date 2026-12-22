@@ -759,8 +759,11 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 /// extent of its own and needn't have its text read until it opens.
 fn rewrap(cx: &mut Cx<'_>, node: &Node) {
 	let main = cx.st.regions[0];
-	let cols = cx.cols(cx.ui.node(main).layout().width);
+	let width = cx.ui.node(main).layout().width;
+	let cols = cx.cols(width);
 	let line = cx.st.text_line();
+	// A transcript whose units are new here had none to constrain in [`blocks`].
+	cx.ui.constrain_items(main, width, line);
 	let doc = cx.doc();
 	let b = &mut cx.st.transcript.blocks;
 	let inputs = (cols, line);

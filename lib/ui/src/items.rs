@@ -1662,14 +1662,23 @@ impl Document {
 	}
 
 	/// Takes `width` and `line` (px) as the constraint `container`'s
-	/// measurements hold under: a change keeps them as extents, inexact
-	/// until laid out again; true when it changed.
+	/// measurements hold under: a change keeps them as extents (their share
+	/// of a wider one), inexact until laid out again; true when it changed.
 	pub fn constrain_items(&mut self, container: NodeId, width: f32, line: f32) -> bool {
-		let Some(Virtual { model: Model::Keyed(e), .. }) = self.virtuals.get_mut(&container) else {
+		let Some(v) = self.virtuals.get_mut(&container) else {
 			return false;
 		};
-		let changed = e.constrain(width, line);
-		if changed {
+		// Mounted out of the window as it is, or as it is about to be.
+		let mut held = v.held_wanted();
+		held.extend(v.held_rows());
+		let Model::Keyed(e) = &mut v.model else {
+			return false;
+		};
+		let before = e.geometry_revision();
+		let changed = e.constrain_holding(width, line, &held);
+		if e.geometry_revision() != before {
+			self.items_changed(container);
+		} else if changed {
 			self.visibility.touch(container);
 		}
 		changed
