@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- On macOS and Linux, keys typed right after pasting from a slow app could land before the pasted text
+
 ## 1.0.4
 
 ### Added

@@ -274,6 +274,8 @@ pub use app::{App, Mode};
 pub use boot::run_child;
 #[cfg(native)]
 pub use channel::{Channel, ChannelHooks, ChannelWindow, set_channels};
+#[cfg(native)]
+pub use clipboard::PASTE_WAIT;
 pub use clipboard::read_clipboard;
 pub use convert::translate;
 #[cfg(native)]

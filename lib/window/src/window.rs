@@ -1349,6 +1349,24 @@ impl<D: Doc> DocWindow<D> {
 	/// text is pasted by the sync after it was read.
 	#[cfg(target_os = "linux")]
 	fn paste_primary(&mut self, host: &mut Host) {
+		self.paste_read_primary(host);
+		if !self.synced.take_paste_primary(self.doc.ui()) {
+			return;
+		}
+		let pref = self.doc.ui().host_config().prefs.middle_paste;
+		if !pref.unwrap_or_else(|| host.middle_paste()) {
+			return;
+		}
+		crate::clipboard::read_primary(self.doc.ui(), host.primary_reader());
+		// A selection read within the wait is pasted now, before the keys typed
+		// after the click.
+		self.paste_read_primary(host);
+	}
+
+	/// Pastes the primary selections read since the last call
+	/// ([`Self::paste_primary`]).
+	#[cfg(target_os = "linux")]
+	fn paste_read_primary(&mut self, host: &mut Host) {
 		for text in crate::clipboard::take_primary(self.doc.ui()) {
 			let primary = ClipboardData { text: Some(text), ..ClipboardData::default() };
 			if self.doc.paste(&primary)
@@ -1359,14 +1377,6 @@ impl<D: Doc> DocWindow<D> {
 				host.request_frame();
 			}
 		}
-		if !self.synced.take_paste_primary(self.doc.ui()) {
-			return;
-		}
-		let pref = self.doc.ui().host_config().prefs.middle_paste;
-		if !pref.unwrap_or_else(|| host.middle_paste()) {
-			return;
-		}
-		crate::clipboard::read_primary(self.doc.ui(), host.primary_reader());
 	}
 
 	/// Ends the drawn context menu that closed itself
