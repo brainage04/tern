@@ -53,6 +53,7 @@ versions (`src/changelog.rs`).
 - In Files, AltGr+N opened New File instead of typing its character
 - Additional windows could show you as signed out of Stencil and refuse to start sign-in
 - Parts of the file explorer, disassembler, widgets, SQLite dialogs, project search and settings were in English in Simplified Chinese
+- Keys typed right after pasting from a slow app could land before the pasted text
 
 #### omp & agent chats
 

@@ -958,8 +958,9 @@ impl Asked {
 
 /// Reads the system clipboard `reader` off the UI thread
 /// ([`stencil_window::read_clipboard`]: a slow or hung app that copied
-/// never stalls the window) and lands the paste as `landing` says once
-/// read, after the pastes asked before it.
+/// never stalls the window for longer than [`stencil_window::PASTE_WAIT`])
+/// and lands the paste as `landing` says once read, after the pastes asked
+/// before it.
 fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>, landing: Landing) {
 	let root = app.ui.root();
 	// The block the paste was asked in: its landing must find it focused
@@ -981,6 +982,9 @@ fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>,
 		},
 		move |doc, data| super::defer(doc, move |app| land_paste(app, landing, block, data)),
 	);
+	// A read that finished while the window waited for it landed in the
+	// queue just now: apply it before the keys typed after it are handled.
+	app.drain_deferred();
 }
 
 /// Everything a paste may read from `clipboard`, read at once (off the UI
