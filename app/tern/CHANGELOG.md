@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Linux
+
+- Pasting a picture asked the app that copied it for the same data twice, so a slow app made the paste land late
+
 ## 1.0.4
 
 ### Added
