@@ -92,7 +92,7 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 	let mut decor = b.dirty_from.is_some();
 	// A window-only update can use the existing item model and estimates.
 	let fresh = (reflow || force || b.version != Some(epoch) || b.subtree != Some(subtree))
-		&& blocks(cx, node, reflow, &mut decor);
+		&& blocks(cx, node, &mut decor);
 	// Find the work fold's runs before the window mounts, so a block of a
 	// folded step takes no room, mounting as a lightweight stub or joining
 	// the unit before it.
@@ -632,7 +632,7 @@ pub(super) fn decor_sig(doc: &Document, block: &Node) -> u64 {
 /// Updates the child list as needed and recalculates [`decor_sig`] only
 /// where stamps are new or cannot be compared. Sets `decor` when the fold
 /// has not yet read a child-list or signature change.
-pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bool) -> bool {
+pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, decor: &mut bool) -> bool {
 	let main = cx.st.regions[0];
 	let width = cx.ui.node(main).layout().width;
 	let cols = cx.cols(width);
@@ -641,11 +641,6 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 	let force = cx.st.look.force;
 	let line = cx.st.text_line();
 	let b = &mut cx.st.transcript.blocks;
-	if rebuild {
-		// Exact measurements depend on the pixel width, even when the
-		// number of columns the estimates wrap at stays the same.
-		cx.ui.constrain_items(main, width, line);
-	}
 	// A document read anew (a restored snapshot, a remote reconnect) can
 	// list other blocks under the same sequence: its revisions are no
 	// baseline for the ones taken, so every block is read again.
@@ -759,20 +754,24 @@ pub(super) fn blocks(cx: &mut Cx<'_>, node: &Node, rebuild: bool, decor: &mut bo
 /// extent of its own and needn't have its text read until it opens.
 fn rewrap(cx: &mut Cx<'_>, node: &Node) {
 	let main = cx.st.regions[0];
-	let cols = cx.cols(cx.ui.node(main).layout().width);
+	let width = cx.ui.node(main).layout().width;
+	let cols = cx.cols(width);
 	let line = cx.st.text_line();
 	let doc = cx.doc();
 	let b = &mut cx.st.transcript.blocks;
 	let inputs = (cols, line);
-	if b.estimated.replace(inputs).is_none_or(|old| old == inputs) {
-		return;
+	if b.estimated.replace(inputs).is_some_and(|old| old != inputs) {
+		let ids = node.children();
+		for &i in &b.units {
+			let id = &ids[i];
+			let px = b.wraps.rows(doc, id, cols).max(ESTIMATE_LINES) * line;
+			cx.ui.set_item_estimate(main, b.keys[id], px);
+		}
 	}
-	let ids = node.children();
-	for &i in &b.units {
-		let id = &ids[i];
-		let px = b.wraps.rows(doc, id, cols).max(ESTIMATE_LINES) * line;
-		cx.ui.set_item_estimate(main, b.keys[id], px);
-	}
+	// After the estimates, which a measurement from a narrower pane is held
+	// to. Exact measurements depend on the pixel width, even when the number
+	// of columns the estimates wrap at stays the same.
+	cx.ui.constrain_items(main, width, line);
 }
 
 /// Groups `main`'s blocks into units anew ([`Blocks`]) as the work fold

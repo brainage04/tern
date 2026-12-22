@@ -4608,6 +4608,38 @@ fn narrowing_keeps_a_windowed_tail_mounted() {
 	}
 }
 
+/// The height of a chat whose replies, each `text`, arrived, followed at its
+/// end, while its pane was `width` px wide, once the pane is 800 px wide.
+fn height_filled_at(width: f32, text: &str) -> f32 {
+	let mut pane = Pane::new();
+	pane.app.ui.set_viewport(width, 600.0, 1.0);
+	let follow = |pane: &mut Pane| {
+		for _ in 0..4 {
+			let height = pane.view.height(&mut pane.app.ui);
+			pane.sync_range((height - 450.0).max(0.0), height.max(450.0));
+		}
+	};
+	pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col"}]]));
+	follow(&mut pane);
+	for i in 0..40 {
+		let id = format!("t{i}");
+		let reply = json!({"id": id, "k": "text", "p": {"text": text}});
+		pane.frame(json!([["add", id, "main", null, reply]]));
+		follow(&mut pane);
+	}
+	pane.app.ui.set_viewport(800.0, 600.0, 1.0);
+	follow(&mut pane);
+	pane.view.height(&mut pane.app.ui)
+}
+
+#[test]
+fn a_chat_filled_in_a_narrow_pane_is_no_taller_once_wide() {
+	for text in ["word ".repeat(120), "short\n".repeat(10)] {
+		let (wide, narrowed) = (height_filled_at(800.0, &text), height_filled_at(100.0, &text));
+		assert!((0.7..1.4).contains(&(narrowed / wide)), "{narrowed} px, {wide} px when always wide");
+	}
+}
+
 #[test]
 fn a_dock_redraw_keeps_a_virtualized_main_at_its_height() {
 	// A status line ticking in the dock while the transcript is windowed:
