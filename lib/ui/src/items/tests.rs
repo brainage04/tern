@@ -1694,3 +1694,31 @@ fn a_sibling_inserted_before_a_decorated_block_or_its_decoration_lands_before_th
 	d.set_projected_item_prefix(c, b, &[line, head]);
 	assert_eq!(d.children(c), &[a, x, y, line, head, b]);
 }
+
+#[test]
+fn laying_visible_items_out_again_finds_and_mends_a_wrong_height() {
+	let (mut d, _s, c) = scroller(".r{height:40px}");
+	d.sync_items(c, ItemSelection::Widget, (0..3).map(|k| (k, 0)), |_, _| 40.0);
+	let elements = [(); 3].map(|()| {
+		let el = d.create(Tag::Div);
+		d.add_class(el, "r");
+		d.append(c, el);
+		el
+	});
+	d.set_mounted_items(c, 0, &elements);
+	d.flush();
+	let stood = d.relay_visible_items(c);
+	assert_eq!(stood.len(), 3);
+	d.flush();
+	assert_eq!(d.items_moved(c, &stood), []);
+	let Some(super::Virtual { model: super::Model::Keyed(e), .. }) = d.virtuals.get_mut(&c) else {
+		panic!("a keyed list");
+	};
+	e.record_at(1, 500.0, 0.0);
+	let stood = d.relay_visible_items(c);
+	d.flush();
+	let moved = d.items_moved(c, &stood);
+	assert_eq!(moved.len(), 1);
+	assert_eq!((moved[0].0.key, moved[0].0.extent, moved[0].1), (1, 500.0, 40.0));
+	assert_eq!(moved[0].0.height, Some(40.0));
+}

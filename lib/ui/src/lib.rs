@@ -163,10 +163,7 @@ pub use input::{
 	SourceCopy, SwipeDirection, SwipeKind, TextPos, WheelEvent,
 	spelling::{Misspelling, SpellChecker, SpellRequest},
 };
-pub use items::{
-	ItemBand, ItemExtent, ItemPositions, ItemSelection, Items, ItemsRevision, MAX_EXTENT,
-	MAX_LIVE_ROWS, Mount, Unmount,
-};
+pub use items::{ItemBand, ItemExtent, ItemPositions, ItemSelection, Items, ItemsRevision, MAX_EXTENT, MAX_LIVE_ROWS, Mount, Unmount, StoodItem};
 pub use layout::AvailableSpace;
 pub use layout_motion::{ExitTransition, Flip, FlipTravel, GlideFrom};
 pub use native_view::{NativeHole, NativeLayer, NativeSlot, NativeView};

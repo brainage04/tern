@@ -1436,7 +1436,7 @@ impl Document {
 		Ordering::Equal
 	}
 
-	fn subtree(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+	pub(crate) fn subtree(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
 		let mut parents = SmallVec::<[_; 16]>::new();
 		parents.push(self.children(node).iter());
 		Some(node).into_iter().chain(std::iter::from_fn(move || {

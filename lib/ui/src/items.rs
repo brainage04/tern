@@ -1013,6 +1013,26 @@ impl Virtual {
 	}
 }
 
+/// How a visible item stood before it was laid out again
+/// ([`Document::relay_visible_items`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StoodItem {
+	/// Its key.
+	pub key:     u64,
+	/// Its index.
+	pub index:   usize,
+	/// The room it took (px).
+	pub extent:  f32,
+	/// That room was measured under its content and width of the time.
+	pub exact:   bool,
+	/// Its box (px), `None` while it wasn't mounted.
+	pub width:   Option<f32>,
+	/// See `width`.
+	pub height:  Option<f32>,
+	/// How many boxes in it were skipped (`content-visibility`).
+	pub skipped: usize,
+}
+
 /// One mounted item as laid out ([`measure`]).
 #[derive(Clone, Copy, Debug)]
 struct Taken {
@@ -1708,6 +1728,55 @@ impl Document {
 	/// first after a jump. Reads the last checked viewport without flushing.
 	pub fn visible_items(&self, container: NodeId) -> Range<usize> {
 		self.virtuals.get(&container).map_or(0..0, Virtual::visible)
+	}
+
+	/// Lays every visible item of `container` out again from nothing, and
+	/// checks what shows: how each stood before, for [`Self::items_moved`]
+	/// once the layout is current.
+	pub fn relay_visible_items(&mut self, container: NodeId) -> Vec<StoodItem> {
+		let mut stood = Vec::new();
+		let mut nodes = Vec::new();
+		if let Some(v) = self.virtuals.get(&container)
+			&& let Some(e) = v.keyed_extents()
+		{
+			for index in v.visible() {
+				let element = v.element(index);
+				let size = element.map(|el| self.box_size(el));
+				let first = nodes.len();
+				nodes.extend(element.into_iter().flat_map(|el| self.subtree(el)));
+				stood.push(StoodItem {
+					key: *e.key(index),
+					index,
+					extent: e.extent(index),
+					exact: e.exact(index),
+					width: size.map(|s| s.w),
+					height: size.map(|s| s.h),
+					skipped: nodes[first..]
+						.iter()
+						.filter(|&&n| crate::visibility::skips(&self.nodes[n]))
+						.count(),
+				});
+			}
+		}
+		for node in nodes {
+			self.mark_layout(node);
+		}
+		self.visibility.dirty = true;
+		stood
+	}
+
+	/// The items of `stood` whose extent has moved a pixel or more since
+	/// ([`Self::relay_visible_items`]), with the one they have now.
+	pub fn items_moved(&self, container: NodeId, stood: &[StoodItem]) -> Vec<(StoodItem, f32)> {
+		let extents = self.virtuals.get(&container).and_then(Virtual::keyed_extents);
+		stood
+			.iter()
+			.filter_map(|item| {
+				let e = extents?;
+				let now = e.extent(e.index(&item.key)?);
+				((now - item.extent).abs() >= 1.0).then_some((*item, now))
+			})
+			.collect()
 	}
 
 	/// The items `container`'s clip viewport wants mounted, as of the last

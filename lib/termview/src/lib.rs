@@ -1932,6 +1932,11 @@ impl Grid {
 		self.font_style(ui);
 	}
 
+	/// How far the content is scrolled (px from its top).
+	pub const fn scroll_px(&self) -> f64 {
+		self.view.scroll
+	}
+
 	/// The `.tv` element.
 	pub const fn root(&self) -> NodeId {
 		self.root
