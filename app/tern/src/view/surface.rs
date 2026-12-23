@@ -203,10 +203,12 @@ const AUDIT_MS: f64 = 250.0;
 /// logs the ones that stood at a wrong height ([`Views::audit`]).
 #[derive(Default)]
 struct Audit {
-	/// Where the view last was (px).
-	scroll: f64,
+	/// Where the view last was (px), `None` while it shows no chat.
+	scroll: Option<f64>,
 	/// When it has rested long enough.
 	due:    Option<f64>,
+	/// The frame asked for last, so a scroll keeps one waiting.
+	wake:   f64,
 	/// What stood before the layout under way, by surface.
 	stood:  Vec<(SurfaceId, Vec<stencil_ui::StoodItem>)>,
 }
@@ -1431,11 +1433,12 @@ impl Views {
 				tracing::warn!(pane, scroll, ?moved, ?stood, "chat messages stood at a wrong height");
 			}
 		}
-		if (scroll - self.audit.scroll).abs() >= 1.0 {
-			let due = ui.now + AUDIT_MS;
-			self.audit.scroll = scroll;
-			self.audit.due = Some(due);
-			ui.wake_at(due);
+		if self.mounted.iter().all(|m| m.cover) {
+			self.audit.scroll = None;
+			self.audit.due = None;
+		} else if self.audit.scroll.is_none_or(|was| (scroll - was).abs() >= 1.0) {
+			self.audit.scroll = Some(scroll);
+			self.audit.due = Some(ui.now + AUDIT_MS);
 		} else if self.audit.due.is_some_and(|due| ui.now >= due) {
 			self.audit.due = None;
 			for m in self.mounted.iter().filter(|m| !m.cover) {
@@ -1444,6 +1447,12 @@ impl Views {
 					self.audit.stood.push((m.key, stood));
 				}
 			}
+		}
+		if let Some(due) = self.audit.due
+			&& self.audit.wake <= ui.now
+		{
+			self.audit.wake = due;
+			ui.wake_at(due);
 		}
 	}
 
