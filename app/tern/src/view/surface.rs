@@ -2789,7 +2789,10 @@ pub(super) fn finish(
 	}
 	let generation = ui.generation();
 	if settled {
-		let chat = term.screen().surfaces().active_inline_id();
+		let chat = match views.stand_in {
+			Some(over) => Some(over.screen),
+			None => term.screen().surfaces().active_inline_id(),
+		};
 		views.audit(ui, chat, grid.scroll_px(), pane.id);
 	}
 	views.after_draw(ui, grid, term, pane, cx, asks);
