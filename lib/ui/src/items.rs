@@ -624,7 +624,12 @@ impl Virtual {
 	/// The extents of a keyed container.
 	pub(crate) const fn keyed_extents(&self) -> Option<&Extents<u64>> {
 		match &self.model {
-			Model::Keyed(e) => Some(e),
+			Model::Keyed(mut e) => {
+				for (index, _) in self.held {
+					e.release(index);
+				}
+				Some(e)
+			},
 			Model::Uniform { .. } => None,
 		}
 	}
@@ -1959,14 +1964,10 @@ impl Document {
 			&& old.as_slice() != held
 		{
 			if let Some(Virtual { model: Model::Keyed(e), .. }) = self.virtuals.get_mut(&container) {
-				let mut moved = false;
 				for &(index, _) in &old {
 					if !held.iter().any(|&(i, _)| i == index) {
-						moved |= e.release(index);
+						e.release(index);
 					}
-				}
-				if moved {
-					self.mark_layout(container);
 				}
 			}
 			for &(_, el) in &old {

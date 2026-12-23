@@ -382,17 +382,16 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 	}
 
 	/// Has item `index`, no longer held mounted, stand in at the current
-	/// constraint as [`Self::constrain`] would have it; true when that moved
-	/// what follows.
-	pub(crate) fn release(&mut self, index: usize) -> bool {
+	/// constraint as [`Self::constrain`] would have it.
+	pub(crate) fn release(&mut self, index: usize) {
 		let Some([width, line]) = self.bound.filter(|_| index < self.items.len()) else {
-			return false;
+			return;
 		};
 		self.update(index, |item| {
 			if let Some(measure) = &mut item.measure {
 				*measure = measure.at(f32::from_bits(width), f32::from_bits(line));
 			}
-		})
+		});
 	}
 
 	/// The width (px) items are laid out at ([`Self::constrain`]), once the

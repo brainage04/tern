@@ -1407,6 +1407,28 @@ fn an_item_held_out_of_a_partly_mounted_window_keeps_its_size_in_a_wider_box() {
 	assert_eq!([2, 3, 4].map(|i| d.item_extent(c, i).px), [20.0; 3]);
 }
 
+#[test]
+fn an_item_held_as_its_container_unmounts_stands_in_at_the_current_width() {
+	let (mut d, _s, c) = scroller(".r{height:40px}");
+	d.sync_items(c, ItemSelection::Widget, [(0, 0), (1, 0)], |_, _| 40.0);
+	d.constrain_items(c, 100.0, 20.0);
+	d.flush();
+	let elements = [(); 2].map(|()| {
+		let el = d.create(Tag::Div);
+		d.add_class(el, "r");
+		d.append(c, el);
+		el
+	});
+	d.set_mounted_items(c, 0, &elements);
+	d.flush();
+	d.pin_item(c, Some(1));
+	d.set_mounted_items_held(c, 0, &elements[..1], &[(1, elements[1])]);
+	d.constrain_items(c, 1000.0, 20.0);
+	assert_eq!(d.item_extent(c, 1).px, 40.0);
+	let kept = d.virtuals.remove(&c).and_then(super::Virtual::into_extents).expect("a keyed list");
+	assert_eq!(kept.extent(1), 20.0);
+}
+
 /// A copied container keeps only the items holding the selection's ends
 /// mounted; the app supplies the text of the covered items between them and
 /// copying joins it, a blank line around each inserted text.
