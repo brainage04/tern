@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Very long chats could scroll past their last message into blank space
+
 ## 1.0.4
 
 ### Added
