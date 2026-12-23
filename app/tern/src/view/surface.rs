@@ -199,18 +199,18 @@ pub struct Views {
 /// How long the view rests before what it shows is laid out again (ms).
 const AUDIT_MS: f64 = 250.0;
 
-/// Lays the visible messages out again whenever the view comes to rest, and
-/// logs the ones that stood at a wrong height ([`Views::audit`]).
+/// Lays a chat's visible messages out again whenever the view comes to rest,
+/// and logs the ones that stood at a wrong height ([`Views::audit`]).
 #[derive(Default)]
 struct Audit {
-	/// Where the view last was (px), `None` while it shows no chat.
-	scroll: Option<f64>,
+	/// The chat shown and where the view last was in it (px).
+	at:    Option<(SurfaceId, f64)>,
 	/// When it has rested long enough.
-	due:    Option<f64>,
+	due:   Option<f64>,
 	/// The frame asked for last, so a scroll keeps one waiting.
-	wake:   f64,
-	/// What stood before the layout under way, by surface.
-	stood:  Vec<(SurfaceId, Vec<stencil_ui::StoodItem>)>,
+	wake:  f64,
+	/// What stood before the layout under way.
+	stood: Vec<stencil_ui::StoodItem>,
 }
 
 /// Whether a pane has the keys ([`PaneCx::focused`]).
@@ -1421,32 +1421,29 @@ impl Views {
 		grid.set_aside(ui, aside.then_some(cx.look.aside));
 	}
 
-	/// Has the messages shown laid out again [`AUDIT_MS`] after the view
-	/// (at `scroll`) last moved, and logs those that had stood wrong.
-	fn audit(&mut self, ui: &mut Document, scroll: f64, pane: u64) {
-		for (key, stood) in std::mem::take(&mut self.audit.stood) {
-			let Some(m) = self.mounted.iter().find(|m| m.key == key) else {
-				continue;
-			};
-			let moved = ui.items_moved(m.view.main_region(), &stood);
+	/// Has the messages `chat` shows laid out again [`AUDIT_MS`] after the
+	/// view (at `scroll`) last moved, and logs those that had stood wrong.
+	fn audit(&mut self, ui: &mut Document, chat: Option<SurfaceId>, scroll: f64, pane: u64) {
+		let shown = self.mounted.iter().find(|m| Some(m.key) == chat && !m.under);
+		let Some(m) = shown else {
+			self.audit = Audit { wake: self.audit.wake, ..Audit::default() };
+			return;
+		};
+		let main = m.view.main_region();
+		let same = self.audit.at.filter(|&(key, _)| key == m.key);
+		let stood = std::mem::take(&mut self.audit.stood);
+		if same.is_some() {
+			let moved = ui.items_moved(main, &stood);
 			if !moved.is_empty() {
 				tracing::warn!(pane, scroll, ?moved, ?stood, "chat messages stood at a wrong height");
 			}
 		}
-		if self.mounted.iter().all(|m| m.cover) {
-			self.audit.scroll = None;
-			self.audit.due = None;
-		} else if self.audit.scroll.is_none_or(|was| (scroll - was).abs() >= 1.0) {
-			self.audit.scroll = Some(scroll);
+		if same.is_none_or(|(_, was)| (scroll - was).abs() >= 1.0) {
+			self.audit.at = Some((m.key, scroll));
 			self.audit.due = Some(ui.now + AUDIT_MS);
 		} else if self.audit.due.is_some_and(|due| ui.now >= due) {
 			self.audit.due = None;
-			for m in self.mounted.iter().filter(|m| !m.cover) {
-				let stood = ui.relay_visible_items(m.view.main_region());
-				if !stood.is_empty() {
-					self.audit.stood.push((m.key, stood));
-				}
-			}
+			self.audit.stood = ui.relay_visible_items(main);
 		}
 		if let Some(due) = self.audit.due
 			&& self.audit.wake <= ui.now
@@ -2792,7 +2789,8 @@ pub(super) fn finish(
 	}
 	let generation = ui.generation();
 	if settled {
-		views.audit(ui, grid.scroll_px(), pane.id);
+		let chat = term.screen().surfaces().active_inline_id();
+		views.audit(ui, chat, grid.scroll_px(), pane.id);
 	}
 	views.after_draw(ui, grid, term, pane, cx, asks);
 	// A dirty fit yields to finish_layout_with and tries again after commit.
