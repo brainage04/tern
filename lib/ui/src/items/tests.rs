@@ -899,6 +899,40 @@ fn uniform_items_past_the_extent_limit_scroll_monotonically() {
 	assert_eq!(d.wanted_items(c).end, len, "the end reaches the last item");
 }
 
+#[test]
+fn what_follows_items_past_the_extent_limit_keeps_its_own_height() {
+	let (mut d, s, c) = scroller(".u{height:24px}.foot{height:200px}");
+	let foot = d.create(Tag::Div);
+	d.add_class(foot, "foot");
+	d.append(s, foot);
+	let mut rows = HashMap::default();
+	let len = 2_100_000;
+	d.set_uniform_items(c, crate::ItemSelection::Mount, len, 24.0);
+	d.flush();
+	mount(&mut d, c, &mut rows, "u");
+	let end = d.max_scroll(s)[1];
+	for (up, below) in [(0.0, 200.0), (150.0, 50.0), (200.0, 0.0)] {
+		d.scroll_to(s, 0.0, end - up, ScrollBehavior::Instant);
+		d.flush();
+		mount(&mut d, c, &mut rows, "u");
+		assert_eq!(d.wanted_items(c).end, len, "{up}px from the end");
+		let last = shown_at(&d, s, rows[&(len - 1)]) + 24.0;
+		// `f32` holds every fourth px at this extent.
+		assert!(
+			(last - (300.0 - below)).abs() <= 4.0,
+			"{up}px from the end the last row ends at {last}"
+		);
+	}
+	d.scroll_to(s, 0.0, 0.0, ScrollBehavior::Instant);
+	d.flush();
+	mount(&mut d, c, &mut rows, "u");
+	d.reveal_item(c, len - 1, ScrollBlock::Start);
+	d.flush();
+	mount(&mut d, c, &mut rows, "u");
+	let top = shown_at(&d, s, rows[&(len - 1)]);
+	assert!((top - 76.0).abs() <= 4.0, "revealed at the top as far as the end lets it: {top}");
+}
+
 /// A closure-driven container of `len` 20px rows in a 300px scroller.
 fn closure_doc(len: usize) -> (Document, NodeId, NodeId) {
 	let (mut doc, s, c) = scroller(".q{height:20px}");
@@ -1366,6 +1400,11 @@ fn an_item_held_out_of_a_partly_mounted_window_keeps_its_size_in_a_wider_box() {
 	assert!(d.wanted_items(c).contains(&3) && !d.mounted_items(c).contains(&3));
 	d.constrain_items(c, 1000.0, 20.0);
 	assert_eq!([2, 3, 4].map(|i| d.item_extent(c, i).px), [20.0, 40.0, 20.0]);
+	// Let go of, it stands in as the others do.
+	d.pin_item(c, None);
+	d.remove(elements[3]);
+	d.set_mounted_items_held(c, 0, &elements[..2], &[]);
+	assert_eq!([2, 3, 4].map(|i| d.item_extent(c, i).px), [20.0; 3]);
 }
 
 /// A copied container keeps only the items holding the selection's ends

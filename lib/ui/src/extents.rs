@@ -59,7 +59,7 @@ use stencil_math::FiniteF32;
 /// One item's laid-out extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Measure {
-	/// Its extent (px), as [`Extents::record`] took it.
+	/// Its extent (px): `laid`, or its share in a wider box ([`Self::at`]).
 	px:    f32,
 	/// The part of `px` after its box (its bottom margin and gap).
 	after: f32,
@@ -71,7 +71,7 @@ struct Measure {
 	/// It was laid out with a box: one without (`display: none`) takes no
 	/// room, nor the gap after it ([`Extents::record_none`]).
 	boxed: bool,
-	/// Its extent (px) as laid out, which `px` is a share of in a wider box.
+	/// Its extent (px) as [`Extents::record`] took it.
 	laid:  f32,
 	/// The width (px) it was laid out at, when a constraint gave one.
 	width: Option<f32>,
@@ -379,6 +379,20 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 			self.rebuild();
 		}
 		true
+	}
+
+	/// Has item `index`, no longer held mounted, stand in at the current
+	/// constraint as [`Self::constrain`] would have it; true when that moved
+	/// what follows.
+	pub(crate) fn release(&mut self, index: usize) -> bool {
+		let Some([width, line]) = self.bound.filter(|_| index < self.items.len()) else {
+			return false;
+		};
+		self.update(index, |item| {
+			if let Some(measure) = &mut item.measure {
+				*measure = measure.at(f32::from_bits(width), f32::from_bits(line));
+			}
+		})
 	}
 
 	/// The width (px) items are laid out at ([`Self::constrain`]), once the

@@ -892,7 +892,14 @@ impl Virtual {
 		// scroll range through the mapping the next check applies.
 		let at = self.view.1;
 		let to = input::align_axis(start - at, end - at, view[0], view[1], at, block);
-		if to <= 0.0 { to } else { to / self.scale }
+		let (reach, last) = (MAX_EXTENT - self.view_len, self.model.total() - self.view_len);
+		if to <= 0.0 {
+			to
+		} else if to > last {
+			reach + (to - last)
+		} else {
+			to / self.scale
+		}
 	}
 
 	/// Whether the app already told exactly this ([`Document::mount`]): the
@@ -1231,7 +1238,14 @@ pub fn check(doc: &mut Document, geometry: &mut Geometry, containers: &[NodeId])
 		};
 		let real = lo - origin;
 		let at = if v.mapped() {
-			real.max(0.0).mul_add(v.scale, real.min(0.0))
+			// Only the items' own range is mapped: what scrolls before them and
+			// after them (padding, a dock's room) keeps its px.
+			let reach = MAX_EXTENT - view;
+			if real > reach {
+				(total - view) + (real - reach)
+			} else {
+				real.max(0.0).mul_add(v.scale, real.min(0.0))
+			}
 		} else {
 			real
 		};
@@ -1944,6 +1958,17 @@ impl Document {
 		if let Some(old) = old
 			&& old.as_slice() != held
 		{
+			if let Some(Virtual { model: Model::Keyed(e), .. }) = self.virtuals.get_mut(&container) {
+				let mut moved = false;
+				for &(index, _) in &old {
+					if !held.iter().any(|&(i, _)| i == index) {
+						moved |= e.release(index);
+					}
+				}
+				if moved {
+					self.mark_layout(container);
+				}
+			}
 			for &(_, el) in &old {
 				if self.contains(el) {
 					self.mark_layout(el);
