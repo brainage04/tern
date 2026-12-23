@@ -624,12 +624,7 @@ impl Virtual {
 	/// The extents of a keyed container.
 	pub(crate) const fn keyed_extents(&self) -> Option<&Extents<u64>> {
 		match &self.model {
-			Model::Keyed(mut e) => {
-				for (index, _) in self.held {
-					e.release(index);
-				}
-				Some(e)
-			},
+			Model::Keyed(e) => Some(e),
 			Model::Uniform { .. } => None,
 		}
 	}
@@ -852,7 +847,12 @@ impl Virtual {
 	/// Moves the keyed measurement model out when its container unmounts.
 	pub(crate) fn into_extents(self) -> Option<Extents<u64>> {
 		match self.model {
-			Model::Keyed(e) => Some(e),
+			Model::Keyed(mut e) => {
+				for (index, _) in self.held {
+					e.release(index);
+				}
+				Some(e)
+			},
 			Model::Uniform { .. } => None,
 		}
 	}
