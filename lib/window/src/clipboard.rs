@@ -3,7 +3,7 @@
 //! promised or delayed flavor rendered on request, another X11 or Wayland
 //! client's selection), and a slow or hung one held the window for seconds.
 //! A paste still waits a moment for its read ([`PASTE_WAIT`]), so the keys
-//! typed after it cannot land before it.
+//! typed after it land after it unless that app is slower.
 
 #[cfg(target_os = "linux")]
 use std::collections::VecDeque;
@@ -48,11 +48,14 @@ static READER: LazyLock<Option<flume::Sender<Job>>> = LazyLock::new(|| {
 /// How long a paste waits for its clipboard read before the window goes on.
 /// The keys typed after a paste wait in the window's event queue meanwhile,
 /// so an app whose whole read takes less pastes before them. A slower one is
-/// waited for no longer: its
-/// paste lands when it answers, and a dead one holds the window this long
-/// once.
+/// waited for no longer: its paste lands when it answers, and a dead one
+/// holds the window this long once.
+///
+/// Not at all on Windows, where a read waits its turn behind copies whose
+/// `EmptyClipboard` waits for the UI thread
+/// (`stencil_platform`'s `win/clipboard.rs`).
 #[cfg(native)]
-pub const PASTE_WAIT: Duration = Duration::from_millis(300);
+pub const PASTE_WAIT: Duration = Duration::from_millis(if cfg!(windows) { 0 } else { 100 });
 
 /// Reads asked of [`READER`] that are still running, or whose result the
 /// document has not delivered, so a read asked while an earlier one is still
@@ -368,7 +371,6 @@ mod tests {
 	#[test]
 	fn reads_return_at_once_and_land_in_the_order_asked() {
 		let _serial = SERIAL.lock();
-		WAIT.set(Some(Duration::ZERO));
 		let mut ui = Document::new();
 		let root = ui.root();
 		let (answer, gate) = flume::bounded::<()>(0);
@@ -468,6 +470,7 @@ mod tests {
 		settle(&mut ui, field, "second");
 	}
 
+	#[cfg(not(windows))]
 	#[test]
 	fn the_production_wait_covers_a_slow_owner() {
 		let _serial = SERIAL.lock();
