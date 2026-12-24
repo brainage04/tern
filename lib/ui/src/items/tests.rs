@@ -1380,7 +1380,7 @@ fn a_document_selection_across_widget_owned_rows_leaves_the_window_alone() {
 #[test]
 fn an_item_held_out_of_a_partly_mounted_window_keeps_its_size_in_a_wider_box() {
 	let (mut d, _s, c) = scroller(".r{height:40px}");
-	d.sync_items(c, ItemSelection::Widget, (0..5).map(|k| (k, 0)), |_, _| 40.0);
+	d.sync_items(c, ItemSelection::Widget, (0..5).map(|k| (k, 0)), |_, _| 20.0);
 	d.constrain_items(c, 100.0, 20.0);
 	d.flush();
 	let elements: Vec<_> = (0..5)
@@ -1410,7 +1410,7 @@ fn an_item_held_out_of_a_partly_mounted_window_keeps_its_size_in_a_wider_box() {
 #[test]
 fn an_item_held_as_its_container_unmounts_stands_in_at_the_current_width() {
 	let (mut d, _s, c) = scroller(".r{height:40px}");
-	d.sync_items(c, ItemSelection::Widget, [(0, 0), (1, 0)], |_, _| 40.0);
+	d.sync_items(c, ItemSelection::Widget, [(0, 0), (1, 0)], |_, _| 20.0);
 	d.constrain_items(c, 100.0, 20.0);
 	d.flush();
 	let elements = [(); 2].map(|()| {

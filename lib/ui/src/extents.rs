@@ -10,8 +10,9 @@
 //!   as its extent until it is laid out again;
 //! - a new layout constraint (a width or font change, [`Extents::invalidate`])
 //!   leaves every measurement standing, as an inexact one; in a wider box it
-//!   stands in at its share of the width ([`Extents::constrain`]), so text
-//!   wrapped in a narrow box doesn't keep that height;
+//!   stands in at its share of the width, but no less than its estimate
+//!   ([`Extents::constrain`]), so text wrapped in a narrow box doesn't keep
+//!   that height and lines that never wrapped do;
 //! - items reordered, inserted or removed around it keep theirs by key;
 //! - an element remounted inside a virtualized item takes ownership of its
 //!   nested list's existing model again (`crate::memo`).
@@ -78,15 +79,15 @@ struct Measure {
 }
 
 impl Measure {
-	/// It as it stands in at `width`, in lines of `line` px: in a wider box
-	/// than it was laid out in, its box takes the same area, but no less
-	/// than a line.
-	fn at(self, width: f32, line: f32) -> Self {
+	/// It as it stands in at `width`: in a wider box than it was laid out
+	/// in, its box takes the same area, but no less than `least` (px), as
+	/// lines that never wrapped keep their height.
+	fn at(self, width: f32, least: f32) -> Self {
 		let Some(was) = self.width.filter(|&was| was < width) else {
 			return Self { px: self.laid, ..self };
 		};
 		let height = self.laid - self.after;
-		Self { px: self.after + (height * was / width).max(line).min(height), ..self }
+		Self { px: self.after + (height * was / width).max(least).min(height), ..self }
 	}
 }
 
@@ -344,7 +345,9 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 	}
 
 	/// Takes `width` and `line` (px) as the layout constraint, invalidating
-	/// the measurements when either changed; true when it did.
+	/// the measurements when either changed; true when it did. Set the
+	/// estimates for the new width first: they bound how far a measurement
+	/// from a narrower box shrinks.
 	pub fn constrain(&mut self, width: f32, line: f32) -> bool {
 		self.constrain_holding(width, line, &[])
 	}
@@ -368,15 +371,20 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		}
 		let mut moved = false;
 		for (index, item) in self.items.iter_mut().enumerate() {
+			let least = item.estimate.max(line);
 			let Some(measure) = item.measure.as_mut().filter(|_| !held.contains(&index)) else {
 				continue;
 			};
-			let next = measure.at(width, line);
+			let next = measure.at(width, least);
 			moved |= next.px != measure.px;
 			*measure = next;
 		}
 		if moved {
-			self.rebuild();
+			// Which items take room is as it was.
+			let gap = self.gap;
+			self.sums = Fenwick::build(self.items.iter().map(|item| item.span(gap)));
+			self.geometry += 1;
+			self.revision += 1;
 		}
 		true
 	}
@@ -389,7 +397,7 @@ impl<K: Clone + Eq + Hash> Extents<K> {
 		};
 		self.update(index, |item| {
 			if let Some(measure) = &mut item.measure {
-				*measure = measure.at(f32::from_bits(width), f32::from_bits(line));
+				*measure = measure.at(f32::from_bits(width), item.estimate.max(f32::from_bits(line)));
 			}
 		});
 	}
@@ -981,6 +989,20 @@ mod tests {
 		// A box held mounted out of the window is measured by nothing.
 		list.constrain_holding(2000.0, 20.0, &[0]);
 		assert_eq!((list.extent(0), list.extent(1)), (66.0, 20.0));
+	}
+
+	#[test]
+	fn a_size_from_a_narrow_box_shrinks_no_further_than_its_estimate() {
+		let mut list = list(2);
+		list.constrain(100.0, 20.0);
+		list.record(&0, 216.0, 16.0);
+		list.record(&1, 200.0, 0.0);
+		// Ten lines that never wrapped, and prose that takes three once wide.
+		list.set_estimate(&0, 200.0);
+		list.set_estimate(&1, 60.0);
+		list.constrain(1000.0, 20.0);
+		assert_eq!([0, 1].map(|i| list.extent(i)), [216.0, 60.0]);
+		assert_eq!(list.total(), 276.0);
 	}
 
 	#[test]
