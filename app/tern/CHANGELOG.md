@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Text typed into a remote chat's composer could vanish when the connection dropped again right after it came back
+
 ## 1.0.4
 
 ### Added
