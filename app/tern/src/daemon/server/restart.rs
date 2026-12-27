@@ -606,9 +606,10 @@ mod tests {
 		use std::os::unix::{fs::symlink, process::CommandExt as _};
 
 		let dir = tempfile::tempdir().expect("temp dir");
-		let current = dir.path().join("current");
+		let root = dir.path().canonicalize().expect("resolve temp dir");
+		let current = root.join("current");
 		let binary = std::env::current_exe().expect("test binary");
-		let other = dir.path().join("other");
+		let other = root.join("other");
 		std::fs::write(&other, b"another build").expect("other file");
 		let bare = Path::new("current");
 		for (program, target, name) in [
@@ -622,9 +623,9 @@ mod tests {
 			symlink(target, &current).expect("install");
 			let status = std::process::Command::new(program)
 				.arg0(name)
-				.current_dir(dir.path())
+				.current_dir(&root)
 				.args(["daemon::server::restart::tests::check_restart_link", "--exact", "--ignored"])
-				.env("PATH", dir.path())
+				.env("PATH", &root)
 				.env("TERN_TEST_RESTART_LINK", &current)
 				.env("TERN_TEST_FOLLOW_LINK", if program == &current { "yes" } else { "no" })
 				.status()
