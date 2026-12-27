@@ -592,6 +592,53 @@ mod tests {
 
 	#[test]
 	#[cfg(unix)]
+	fn restart_follows_only_the_link_that_launched_this_build() {
+		use std::os::unix::{fs::symlink, process::CommandExt as _};
+
+		let dir = tempfile::tempdir().expect("temp dir");
+		let current = dir.path().join("current");
+		let binary = std::env::current_exe().expect("test binary");
+		let other = dir.path().join("other");
+		std::fs::write(&other, b"another build").expect("other file");
+		for (target, matches) in [(&binary, true), (&other, false)] {
+			symlink(target, &current).expect("install");
+			let mut child = std::process::Command::new(if matches { &current } else { &binary });
+			let status = child
+				.arg0(&current)
+				.args(["daemon::server::restart::tests::check_restart_link", "--exact", "--ignored"])
+				.env("TERN_TEST_RESTART_LINK", &current)
+				.status()
+				.expect("start test binary");
+			assert!(status.success());
+			assert_eq!(std::fs::read_link(&current).expect("swapped"), Path::new("/bin/sh"));
+			std::fs::remove_file(&current).expect("remove link");
+		}
+	}
+
+	#[test]
+	#[cfg(unix)]
+	#[ignore = "child of restart_follows_only_the_link_that_launched_this_build"]
+	fn check_restart_link() {
+		let link = PathBuf::from(std::env::var_os("TERN_TEST_RESTART_LINK").expect("test link"));
+		let binary = std::env::current_exe().expect("exe");
+		let matches = link.canonicalize().expect("target") == binary.canonicalize().expect("binary");
+		let exe = Exe::current().expect("running build");
+		assert!(exe.replaced().is_err());
+		let staged = link.with_extension("new");
+		std::os::unix::fs::symlink("/bin/sh", &staged).expect("stage");
+		std::fs::rename(staged, &link).expect("switch");
+		if matches {
+			let installed = PathBuf::from(exe.replaced().expect("new build"));
+			assert_eq!(installed, link);
+			let new = Path::new("/bin/sh").canonicalize().expect("shell");
+			assert_eq!(installed.canonicalize().expect("new target"), new);
+		} else {
+			assert!(exe.replaced().is_err(), "argv[0] named another program");
+		}
+	}
+
+	#[test]
+	#[cfg(unix)]
 	fn only_another_file_at_the_path_is_a_build_to_become() {
 		let dir = tempfile::tempdir().expect("temp dir");
 		let path = dir.path().join("tern");
