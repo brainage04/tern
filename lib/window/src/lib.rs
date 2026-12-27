@@ -483,9 +483,9 @@ pub trait Doc: 'static {
 	/// in a window it runs after [`Doc::host_event`] passed the command on,
 	/// headless sessions read the headless clipboard. A middle click's paste
 	/// ([`HostRequest::PastePrimary`]) comes here too, `clipboard` holding
-	/// the primary selection's text alone (Linux, and headless sessions),
-	/// read already. A window's clipboard is the system's: reading it waits
-	/// on the app that copied, so read it off the UI thread when it detaches
+	/// the primary selection's text alone (Linux, and headless sessions). A
+	/// window's clipboard is the system's: reading it waits on the app that
+	/// copied, so read it off the UI thread when it detaches
 	/// ([`Clipboard::detach`], [`read_clipboard`]).
 	fn paste(&mut self, _clipboard: &dyn Clipboard) -> bool {
 		false

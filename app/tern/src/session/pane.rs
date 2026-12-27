@@ -734,6 +734,10 @@ impl Pane {
 		} else {
 			self.wake_input = None;
 		}
+		// What was typed asleep behind a paste still waits for that paste.
+		if let Some(old) = &mut self.term {
+			term.take_awaited(old);
+		}
 		self.term = Some(term);
 	}
 
@@ -741,6 +745,15 @@ impl Pane {
 	/// mirror arrived.
 	pub(crate) fn handing_over(&self) -> bool {
 		!self.hibernated && self.wake_input.as_ref().is_some_and(WakeQueue::pending)
+	}
+
+	/// Whether newer input waits in the terminal behind a paste still being
+	/// read ([`stencil_term::Terminal::await_paste`]).
+	pub(crate) fn awaits_paste(&self) -> bool {
+		self
+			.term
+			.as_ref()
+			.is_some_and(stencil_term::Terminal::awaits_paste)
 	}
 
 	/// Arm one window timer while a replacement has not shown its first surface.

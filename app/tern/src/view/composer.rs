@@ -419,8 +419,12 @@ pub fn insert(app: &mut Tern, text: &str) -> bool {
 	apply(app, EditOp::Insert(text))
 }
 
-/// After a forwarded key only the program knows what is in the editor.
+/// After a forwarded key only the program knows what is in the editor, and
+/// an edit here would overtake a paste still being read.
 fn local_editing(pane: &Pane) -> bool {
+	if pane.awaits_paste() {
+		return false;
+	}
 	if pane.handing_over() {
 		return pane
 			.term
@@ -717,6 +721,10 @@ pub(super) fn send_kept(app: &mut Tern, id: u64) {
 /// typing held while it starts makes it hold Returns until it takes them
 /// ([`held`]).
 pub(super) fn hold(app: &mut Tern, id: u64) -> Hold {
+	// The terminal queues all input behind a paste still being read.
+	if app.session.pane(id).is_some_and(Pane::awaits_paste) {
+		return Hold::Nothing;
+	}
 	// A draft typed while the link to its host was lost goes first: a Return
 	// sends it only once the program shows it ([`tern_surface::View::unsent`]).
 	if app

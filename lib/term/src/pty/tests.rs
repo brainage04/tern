@@ -1127,6 +1127,30 @@ fn termios_signal_mode_signals_the_foreground_group() {
 	// The byte itself must not reach the program: the terminal produced the
 	// signal instead of letting the line discipline see `^C`.
 	assert!(!screen_text(&term).contains("^C"), "{}", screen_text(&term));
+	// Nor when it waited behind a paste.
+	term.await_paste(1);
+	assert!(term.key(&ctrl('c')));
+	term.settle_paste(1);
+	assert!(
+		wait_until(&mut term, Duration::from_secs(10), |term| {
+			screen_text(term).matches("GOT-INT").count() == 2
+		}),
+		"{}",
+		screen_text(&term)
+	);
+	assert!(!screen_text(&term).contains("^C"), "{}", screen_text(&term));
+}
+
+#[test]
+fn an_interrupt_behind_a_paste_discards_what_was_typed_for_the_first_prompt() {
+	let screen = Screen::with_config(80, 24, Config::default());
+	let mut term = Terminal::remote(screen, Silent, &Inbox::new());
+	term.expect_prompt();
+	term.await_paste(1);
+	term.write(b"typed");
+	assert!(term.key(&ctrl('c')));
+	term.settle_paste(1);
+	assert!(term.held.as_ref().is_some_and(Vec::is_empty), "still waiting to run");
 }
 
 #[test]

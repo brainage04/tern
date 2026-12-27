@@ -3,12 +3,12 @@
 //! promised or delayed flavor rendered on request, another X11 or Wayland
 //! client's selection), and a slow or hung one held the window for seconds.
 
-#[cfg(target_os = "linux")]
-use std::collections::VecDeque;
 #[cfg(native)]
 use std::sync::LazyLock;
 
 use stencil_platform::Clipboard;
+#[cfg(target_os = "linux")]
+use stencil_platform::ClipboardData;
 use stencil_ui::{Document, InputEvent, NodeId, Tag};
 
 /// A read for [`READER`].
@@ -110,54 +110,36 @@ pub(crate) fn paste_text(ui: &mut Document, clipboard: &dyn Clipboard) -> bool {
 	true
 }
 
-/// Middle-click pastes whose primary selection was read, oldest first,
-/// waiting for the window to paste them ([`take_primary`]): the node focused
-/// when the click asked, and the text.
+/// The primary selection as a middle click pastes it: its text alone, read
+/// off the UI thread as the system clipboard is.
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-struct PrimaryPastes(VecDeque<(Option<NodeId>, String)>);
+pub(crate) struct Primary(pub(crate) Box<dyn Clipboard + Send>);
 
-/// Reads the primary selection's text off the UI thread for a middle
-/// click's paste ([`read_clipboard`]); [`take_primary`] hands it over.
 #[cfg(target_os = "linux")]
-pub(crate) fn read_primary(ui: &mut Document, reader: Box<dyn Clipboard + Send>) {
-	let (root, focused) = (ui.root(), ui.focused());
-	read_clipboard(
-		ui,
-		root,
-		reader,
-		|primary| primary.text(),
-		move |doc, text| {
-			let Some(text) = text else {
-				return;
-			};
-			match doc.state_mut::<PrimaryPastes>(root) {
-				Some(pastes) => pastes.0.push_back((focused, text)),
-				None => doc.set_state(root, PrimaryPastes(VecDeque::from([(focused, text)]))),
-			}
-		},
-	);
-}
+impl Clipboard for Primary {
+	fn text(&self) -> Option<String> {
+		self.0.text()
+	}
 
-/// The texts of the middle-click pastes read since the last call
-/// ([`read_primary`]), oldest first; one whose click's focus moved on is
-/// dropped (logged).
-#[cfg(target_os = "linux")]
-pub(crate) fn take_primary(ui: &mut Document) -> VecDeque<String> {
-	let Some(PrimaryPastes(pastes)) = ui.take_state::<PrimaryPastes>(ui.root()) else {
-		return VecDeque::new();
-	};
-	let focused = ui.focused();
-	pastes
-		.into_iter()
-		.filter_map(|(asked, text)| {
-			if asked == focused {
-				return Some(text);
-			}
-			tracing::debug!("focus moved before the primary selection was read: paste dropped");
-			None
-		})
-		.collect()
+	fn data(&self) -> ClipboardData {
+		ClipboardData { text: self.text(), ..ClipboardData::default() }
+	}
+
+	fn types(&self) -> Vec<String> {
+		Vec::new()
+	}
+
+	fn flavors(&self, _types: &[&str]) -> Vec<(String, Vec<u8>)> {
+		Vec::new()
+	}
+
+	fn detach(&self) -> Option<Box<dyn Clipboard + Send>> {
+		Some(Box::new(Self(self.0.detach()?)))
+	}
+
+	fn is_primary(&self) -> bool {
+		true
+	}
 }
 
 #[cfg(all(test, native))]

@@ -4,14 +4,12 @@
 
 use std::rc::Rc;
 
-#[cfg(target_os = "linux")]
-use stencil_platform::ClipboardData;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
 use stencil_platform::menu;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use stencil_platform::menu::Target;
 use stencil_platform::{
-	App as PlatformApp, Backdrop, EditCommand, Event, FrameTime, Host, PowerEvent, Size,
+	App as PlatformApp, Backdrop, Clipboard, EditCommand, Event, FrameTime, Host, PowerEvent, Size,
 	WindowOptions,
 };
 use stencil_thread::Wake;
@@ -1359,26 +1357,12 @@ impl<D: Doc> DocWindow<D> {
 
 	/// Pastes the primary selection where the document asked for it
 	/// ([`HostRequest::PastePrimary`](stencil_ui::HostRequest::PastePrimary),
-	/// a middle click) as Edit ▸ Paste pastes the clipboard: the document's
-	/// own paste first ([`Doc::paste`], a terminal's), else its text into the
-	/// focused element. Nothing, when the document's preference turned
-	/// middle-click paste off
+	/// a middle click) as Edit ▸ Paste pastes the clipboard. Nothing, when the
+	/// document's preference turned middle-click paste off
 	/// ([`HostPrefs::middle_paste`](stencil_ui::HostPrefs::middle_paste)) or,
-	/// without one, the desktop did ([`Host::middle_paste`]). The selection is
-	/// read off the UI thread (another client's answers when it will): its
-	/// text is pasted by the sync after it was read.
+	/// without one, the desktop did ([`Host::middle_paste`]).
 	#[cfg(target_os = "linux")]
 	fn paste_primary(&mut self, host: &mut Host) {
-		for text in crate::clipboard::take_primary(self.doc.ui()) {
-			let primary = ClipboardData { text: Some(text), ..ClipboardData::default() };
-			if self.doc.paste(&primary)
-				|| primary
-					.text
-					.is_some_and(|text| self.dispatch(InputEvent::Paste(text)))
-			{
-				host.request_frame();
-			}
-		}
 		if !self.synced.take_paste_primary(self.doc.ui()) {
 			return;
 		}
@@ -1386,7 +1370,20 @@ impl<D: Doc> DocWindow<D> {
 		if !pref.unwrap_or_else(|| host.middle_paste()) {
 			return;
 		}
-		crate::clipboard::read_primary(self.doc.ui(), host.primary_reader());
+		if self.paste(&crate::clipboard::Primary(host.primary_reader())) {
+			host.request_frame();
+		}
+	}
+
+	/// Pastes `clipboard`: the document's own paste first ([`Doc::paste`], a
+	/// terminal's), else its text into the focused field. Whether either took
+	/// it.
+	fn paste(&mut self, clipboard: &dyn Clipboard) -> bool {
+		if self.doc.paste(clipboard) {
+			return true;
+		}
+		self.frame_state.invalidate();
+		crate::clipboard::paste_text(self.doc.ui(), clipboard)
 	}
 
 	/// Ends the drawn context menu that closed itself
@@ -2245,13 +2242,7 @@ impl<D: Doc> DocWindow<D> {
 			},
 			Event::AccessibilityAction(request) => self.doc.ui().accessibility_action(&request),
 			ref other if self.doc.host_event(host, other) => true,
-			Event::Command(EditCommand::Paste) => {
-				if self.doc.paste(&*host) {
-					return true;
-				}
-				self.frame_state.invalidate();
-				crate::clipboard::paste_text(self.doc.ui(), &*host)
-			},
+			Event::Command(EditCommand::Paste) => self.paste(&*host),
 			Event::DragEnter { .. } | Event::DragOver { .. } => {
 				let handled = self.input(host, event, time);
 				let op = self.doc.ui().input().drop_operation();

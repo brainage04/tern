@@ -139,6 +139,12 @@ pub trait Clipboard {
 	fn detach(&self) -> Option<Box<dyn Clipboard + Send>> {
 		None
 	}
+	/// Whether this is the primary selection, which a middle click pastes:
+	/// one without text pastes nothing, and one read after focus moved on is
+	/// dropped.
+	fn is_primary(&self) -> bool {
+		false
+	}
 }
 
 /// Clipboard contents held in memory (the headless clipboard): its raw

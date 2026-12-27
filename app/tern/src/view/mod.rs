@@ -1310,11 +1310,9 @@ impl Tern {
 		}
 	}
 
-	/// Pastes `text` into pane `pane` at its cursor (bracketed when its
-	/// program asked; the clipboard's other `flavors` offered to one that
-	/// reads pastes itself) and brings the pane's view back to the live end,
-	/// as typing does ([`stencil_termview::Grid::show_input`]).
-	pub fn paste_into(&mut self, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+	/// Sends pane `pane` the typing its grid and composer hold for it, ahead
+	/// of a paste.
+	fn send_typed(&mut self, pane: u64) {
 		self.stage.reclaim_terms(&mut self.session);
 		if let Some(handle) = self.stage.grid_handle(pane) {
 			self.stage.lend_terms(&mut self.session);
@@ -1322,6 +1320,14 @@ impl Tern {
 			self.stage.reclaim_terms(&mut self.session);
 		}
 		composer::send_kept(self, pane);
+	}
+
+	/// Pastes `text` into pane `pane` at its cursor (bracketed when its
+	/// program asked; the clipboard's other `flavors` offered to one that
+	/// reads pastes itself) and brings the pane's view back to the live end,
+	/// as typing does ([`stencil_termview::Grid::show_input`]).
+	pub fn paste_into(&mut self, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+		self.send_typed(pane);
 		// What a paste does to the composer is the program's to tell.
 		composer::sent(self, pane, tern_surface::EditSent::Other);
 		self.session.paste_into(pane, text, flavors);

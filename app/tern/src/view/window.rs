@@ -34,7 +34,7 @@ use stencil_platform::{Display, Rect};
 use stencil_termview::Keyboard;
 use stencil_thread::Wake;
 use stencil_ui::{
-	Document, InputEvent, Modifiers, Preferences, css::Length, input::EditMenu,
+	Document, InputEvent, Modifiers, Preferences, TimerId, css::Length, input::EditMenu,
 	picture::Picture as CanvasPicture,
 };
 use stencil_webview::{WebCalls, WebReport};
@@ -602,18 +602,37 @@ pub(super) fn quit(app: &mut Tern, last: bool) {
 	let _ = last;
 }
 
+/// Whether a text field (an omp popup's too) has the keys: it takes every
+/// paste.
+fn in_field(app: &Tern) -> bool {
+	app.ui
+		.focused()
+		.is_some_and(|n| super::keys::is_field(app, n) || app.ui.edit_context(n).is_some())
+}
+
+/// The terminal pane a paste to `to` ([`paste`]) goes to, if one does.
+fn terminal_pane(app: &Tern, to: super::Paste) -> Option<u64> {
+	match to {
+		super::Paste::Pane if !in_field(app) => app
+			.session
+			.focused()
+			.filter(|pane| pane.term.is_some())
+			.map(|pane| pane.id),
+		_ => super::composer::focused_grid(app),
+	}
+}
+
 /// Pastes the clipboard where `to` says: the focused view's text, or the
 /// focused block (a screen's host, a SQLite or notebook block, else the
 /// pane, [`paste_pane`]). A focused grid takes either kind, every paste key
 /// and menu alike.
 fn paste(app: &mut Tern, to: super::Paste, clipboard: &dyn stencil_window::Clipboard) {
-	// A focused text field (an omp popup's) takes a menu's or the palette's
-	// paste too.
-	let field = app
-		.ui
-		.focused()
-		.is_some_and(|n| super::keys::is_field(app, n) || app.ui.edit_context(n).is_some());
-	let to = if field { super::Paste::Text } else { to };
+	// A focused text field takes a menu's or the palette's paste too.
+	let to = if in_field(app) {
+		super::Paste::Text
+	} else {
+		to
+	};
 	if let (super::Paste::Text, Some(pane)) = (to, super::composer::focused_grid(app)) {
 		if let Some(reader) = clipboard.detach() {
 			read_paste(app, reader, Landing::Pane(pane));
@@ -751,7 +770,7 @@ pub(super) fn paste_canvas(app: &mut Tern, pane: u64, picture: CanvasPicture) {
 fn pane_data(clipboard: &dyn stencil_window::Clipboard) -> stencil_window::ClipboardData {
 	let mut data = clipboard.data_undecoded();
 	// A copied file's icon is not a pasted image.
-	if data.files.is_empty() {
+	if data.files.is_empty() && !clipboard.is_primary() {
 		let types = clipboard.types();
 		let mut keys = chat_picture_keys(types.iter().map(String::as_str));
 		keys.push(tern_surface::OMP_RICHTEXT_FLAVOR);
@@ -972,6 +991,11 @@ fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>,
 	// A pane's or a draft's paste reads what it hands on; the others read
 	// everything any route reads, to run in memory.
 	let whole = !matches!(landing, Landing::Pane(_) | Landing::Draft);
+	let place = match landing {
+		Landing::Pane(pane) => Some(hold_place(app, pane)),
+		_ => None,
+	};
+	let primary = reader.is_primary().then(|| app.ui.focused());
 	stencil_window::read_clipboard(
 		&mut app.ui,
 		root,
@@ -983,8 +1007,97 @@ fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>,
 				pane_data(clipboard)
 			}
 		},
-		move |doc, data| super::defer(doc, move |app| land_paste(app, landing, block, data)),
+		move |doc, data| {
+			super::defer(doc, move |app| {
+				let land = |app: &mut Tern| {
+					if primary.is_some_and(|at| data.text.is_none() || app.ui.focused() != at) {
+						tracing::debug!("no primary selection, or focus moved before it was read");
+						return;
+					}
+					land_paste(app, landing, block, data);
+				};
+				match place {
+					Some(place) => land_in_place(app, place, land),
+					None => land(app),
+				}
+			});
+		},
 	);
+}
+
+/// How long (ms, on the window's clock) input typed into a terminal waits
+/// for the clipboard read of the paste before it. Then it goes ahead, and
+/// the paste lands once read.
+const PASTE_WAIT_MS: f64 = 2_000.0;
+
+/// The place of a paste being read among the input of the terminals it goes
+/// to ([`stencil_term::Terminal::await_paste`]).
+#[derive(Clone)]
+pub(super) struct Place {
+	/// The paste's number in this window.
+	id:               u64,
+	/// Its pane, then those broadcast input reaches.
+	pub(super) panes: Vec<u64>,
+	/// Ends the wait ([`PASTE_WAIT_MS`]).
+	timer:            Option<TimerId>,
+}
+
+/// Holds what is typed into terminal pane `pane`, and into its broadcast
+/// peers, behind the paste about to be read for it, for
+/// [`PASTE_WAIT_MS`] at most.
+fn hold_place(app: &mut Tern, pane: u64) -> Place {
+	app.pastes.asked += 1;
+	let id = app.pastes.asked;
+	let mut panes = super::broadcast::peers(app, pane);
+	panes.insert(0, pane);
+	let mut place = Place { id, panes, timer: None };
+	for &pane in &place.panes {
+		app.send_typed(pane);
+	}
+	each_term(app, &place.panes, |term| term.await_paste(id));
+	// What the panes' grids and composers take changed with it.
+	super::keys::publish(app);
+	let late = place.clone();
+	let timer = app
+		.ui
+		.after_for(app.stage.root(), PASTE_WAIT_MS, move |doc| {
+			super::defer_tracked(doc, move |app| settle(app, &late));
+		});
+	place.timer = Some(timer);
+	place
+}
+
+/// Runs `land`, the paste at `place` read or confirmed at last, ahead of the
+/// input typed after it. That input waits on while `land` asks about the
+/// paste ([`super::ask::paste`], which takes [`Pastes::landing`]).
+pub(super) fn land_in_place(app: &mut Tern, mut place: Place, land: impl FnOnce(&mut Tern)) {
+	if let Some(timer) = place.timer.take() {
+		app.ui.cancel_timer_for(app.stage.root(), timer);
+	}
+	let (id, panes) = (place.id, place.panes.clone());
+	each_term(app, &panes, |term| term.land_paste(Some(id)));
+	app.pastes.landing = Some(place);
+	land(app);
+	each_term(app, &panes, |term| term.land_paste(None));
+	if let Some(place) = app.pastes.landing.take() {
+		settle(app, &place);
+	}
+}
+
+/// Sends the input that waited for the paste at `place`.
+fn settle(app: &mut Tern, place: &Place) {
+	each_term(app, &place.panes, |term| term.settle_paste(place.id));
+	super::keys::publish(app);
+}
+
+/// Runs `f` on the terminal of each of `panes` still there.
+fn each_term(app: &mut Tern, panes: &[u64], f: impl Fn(&mut stencil_term::Terminal)) {
+	app.stage.reclaim_terms(&mut app.session);
+	for &pane in panes {
+		if let Some(term) = app.session.pane_mut(pane).and_then(|p| p.term.as_mut()) {
+			f(term);
+		}
+	}
 }
 
 /// Everything a paste may read from `clipboard`, read at once (off the UI
@@ -1065,9 +1178,14 @@ fn land_paste(app: &mut Tern, landing: Landing, block: Option<u64>, data: Clipbo
 #[derive(Default)]
 pub struct Pastes {
 	/// The workers' channel, made at the first encode.
-	workers: Option<(flume::Sender<Encoded>, Wake)>,
+	workers:            Option<(flume::Sender<Encoded>, Wake)>,
 	/// Queued pastes by pane, oldest first.
-	queue:   stencil_hash::HashMap<u64, VecDeque<Pending>>,
+	queue:              stencil_hash::HashMap<u64, VecDeque<Pending>>,
+	/// How many terminal pastes this window read from the system clipboard
+	/// ([`hold_place`]).
+	asked:              u64,
+	/// The place of the paste landing now ([`land_in_place`]).
+	pub(super) landing: Option<Place>,
 }
 
 /// The flavors of clipboard `data` beside its picture a paste event offers
@@ -1309,7 +1427,14 @@ fn finish_paste(app: &mut Tern, (pane, picture): Encoded) {
 fn paste_asked(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) {
 	if let Some(reader) = clipboard.detach() {
 		let asked = Asked::take(app);
-		if !asked.is_empty() {
+		// A terminal's paste is that terminal's from now on, as Edit ▸ Paste's.
+		if let Asked { files: false, to: Some(to), canvas: None } = asked
+			&& !super::carly::attach::takes_paste(app)
+			&& !super::canvas::takes_paste(app)
+			&& let Some(pane) = terminal_pane(app, to)
+		{
+			read_paste(app, reader, Landing::Pane(pane));
+		} else if !asked.is_empty() {
 			read_paste(app, reader, Landing::Asked(asked));
 		}
 		return;
@@ -2633,13 +2758,19 @@ mod tests {
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 		app.session.set_wake(Wake::Noop);
-		until(&mut app, "the shell started", |_| true);
-		let script = "stty raw -echo; printf '\\033[?2004h'; exec cat -v\r";
-		let pane = app.session.focus_id().expect("the first tab's pane");
+		show_pastes(&mut app);
+		app
+	}
+
+	/// Has `app`'s focused pane do as [`showing_pastes`] says.
+	fn show_pastes(app: &mut Tern) {
+		until(app, "the shell started", |_| true);
+		let script = "stty raw -echo; printf '\\033[?2004hre''ady'; exec cat -v\r";
+		let pane = app.session.focus_id().expect("the focused pane");
 		let term = app.session.pane_mut(pane).and_then(|p| p.term.as_mut());
 		term.expect("the shell's terminal").write(script.as_bytes());
-		until(&mut app, "bracketed paste on", |t| t.screen().bracketed_paste());
-		app
+		// Not once the mode is on: a shell's own prompt may set it too.
+		until(app, "cat running", |t| t.screen().scrollback_text().contains("ready"));
 	}
 
 	/// Where the clipboard is the host's to hand over (iOS), a paste one of
@@ -2796,6 +2927,31 @@ mod tests {
 		}
 	}
 
+	/// Delivers what the clipboard reader and the session have for `app`;
+	/// what its focused pane shows then.
+	fn shown(app: &mut Tern) -> String {
+		app.ui.drain_work();
+		app.drain_deferred();
+		let _ = app.session.poll();
+		app.session
+			.focused()
+			.and_then(|p| p.term.as_ref())
+			.map_or_default(|t| t.screen().scrollback_text())
+	}
+
+	/// Waits until `app`'s focused pane shows `text`.
+	fn until_shown(app: &mut Tern, text: &str) {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			let shown = shown(app);
+			if shown.contains(text) {
+				return;
+			}
+			assert!(Instant::now() < deadline, "never showed {text}: {shown}");
+			thread::sleep(Duration::from_millis(20));
+		}
+	}
+
 	/// Pastes from an app that stopped answering return to the UI at once
 	/// and land in the pane, in order, once the clipboard answers.
 	#[test]
@@ -2807,27 +2963,290 @@ mod tests {
 			paste(&mut app, super::super::Paste::Pane, &Stalled { gate: gate.clone(), text });
 		}
 		assert!(started.elapsed() < Duration::from_secs(1), "the pastes waited on the clipboard");
-		let shown = |app: &mut Tern| {
-			app.ui.drain_work();
-			app.drain_deferred();
-			let _ = app.session.poll();
-			app.session
-				.focused()
-				.and_then(|p| p.term.as_ref())
-				.map_or_default(|t| t.screen().scrollback_text())
-		};
 		thread::sleep(Duration::from_millis(200));
 		assert!(!shown(&mut app).contains("^[[200~"), "nothing lands before the clipboard answers");
 		drop(answer);
-		let deadline = Instant::now() + Duration::from_secs(10);
-		loop {
-			let text = shown(&mut app);
-			if text.contains("^[[200~one^[[201~^[[200~two^[[201~") {
-				break;
+		until_shown(&mut app, "^[[200~one^[[201~^[[200~two^[[201~");
+	}
+
+	/// [`showing_pastes`], its grid focused.
+	fn typing() -> Tern {
+		let mut app = showing_pastes();
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		super::super::stage::focus_grid(&mut app);
+		app
+	}
+
+	/// Types `text` into the focused grid as the window delivers it.
+	fn type_text(app: &mut Tern, text: &str) {
+		Doc::ui(app).handle_input(InputEvent::Text(text.to_owned()));
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+	}
+
+	/// What is typed after a paste reaches the program after it, by Edit ▸
+	/// Paste and Tern's own controls.
+	#[test]
+	fn typing_after_a_stalled_paste_lands_after_it() {
+		let mut app = typing();
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate: gate.clone(), text: "one" }));
+		type_text(&mut app, "a");
+		app.input.paste = Some(super::super::Paste::Pane);
+		paste_asked(&mut app, &Stalled { gate, text: "two" });
+		type_text(&mut app, "b");
+		drop(answer);
+		until_shown(&mut app, "^[[200~one^[[201~a^[[200~two^[[201~b");
+	}
+
+	/// Input held behind a paste goes ahead once the clipboard took too long,
+	/// which is on the window's clock; the paste still lands.
+	#[test]
+	fn typing_stops_waiting_for_a_paste_that_takes_too_long() {
+		let mut app = typing();
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "late" }));
+		type_text(&mut app, "early");
+		let due = app.ui.now + PASTE_WAIT_MS;
+		stencil_window::update(&mut app, due);
+		until_shown(&mut app, "early");
+		type_text(&mut app, ", ");
+		drop(answer);
+		until_shown(&mut app, "early, ^[[200~late^[[201~");
+	}
+
+	/// Input behind a paste, a later paste included, waits for the question
+	/// about that paste too, whether the answer is Paste or Cancel.
+	#[test]
+	fn input_after_a_paste_waits_until_it_is_confirmed() {
+		use stencil_window::system::{DialogResult, answer_dialog};
+
+		let mut app = typing();
+		let pane = app.session.focus_id().expect("the terminal pane");
+		let term = app.session.pane_mut(pane).and_then(|p| p.term.as_mut());
+		term.expect("a terminal").screen_mut().feed(b"\x1b[?2004l");
+		for (button, expected) in [(2, "a, two, b"), (1, "a, two, b1^M2^M3^M4a, two, b")] {
+			let (answer, gate) = flume::bounded::<()>(0);
+			assert!(Doc::paste(&mut app, &Stalled { gate: gate.clone(), text: "1\n2\n3\n4" }));
+			type_text(&mut app, "a, ");
+			assert!(Doc::paste(&mut app, &Stalled { gate, text: "two" }));
+			type_text(&mut app, ", b");
+			// Read after both pastes, so they landed once it does.
+			let root = app.ui.root();
+			let (tx, landed) = flume::bounded(1);
+			stencil_window::read_clipboard(
+				&mut app.ui,
+				root,
+				Box::new(ClipboardData::default()),
+				|_| {},
+				move |_, ()| tx.send(()).expect("the test waits"),
+			);
+			drop(answer);
+			let deadline = Instant::now() + Duration::from_secs(10);
+			while landed.is_empty() {
+				assert!(Instant::now() < deadline, "the pastes never landed");
+				thread::sleep(Duration::from_millis(20));
+				shown(&mut app);
 			}
-			assert!(Instant::now() < deadline, "never pasted in order: {text}");
-			thread::sleep(Duration::from_millis(20));
+			let due = app.ui.now + PASTE_WAIT_MS;
+			stencil_window::update(&mut app, due);
+			let question = app.system.dialogs().next().expect("a question");
+			// The system's own box answers while the document has the terminals.
+			Doc::ui(&mut app);
+			answer_dialog(&mut app, question, DialogResult::Message { button, checked: false });
+			until_shown(&mut app, &format!("ready{expected}"));
 		}
+	}
+
+	/// What the user types into a chat behind a paste stays whole and behind
+	/// it: over a selection its composer would edit, and a Return its grid
+	/// would hold for an agent still starting.
+	#[test]
+	fn typing_in_a_chat_after_a_paste_stays_whole() {
+		struct Input(flume::Sender<Vec<u8>>);
+		impl stencil_term::Link for Input {
+			fn write(&mut self, bytes: &[u8]) {
+				let _ = self.0.send(bytes.to_vec());
+			}
+
+			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+			fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
+				self.write(text.as_bytes());
+			}
+
+			fn exit_status(&mut self) -> Option<i32> {
+				None
+			}
+
+			fn clear(&mut self) {}
+		}
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.session.set_wake(Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let (tx, rx) = flume::unbounded();
+		let id = app.session.focus_id().expect("a pane");
+		let pane = app.session.pane_mut(id).expect("the pane");
+		let props = serde_json::json!({"text": "old", "sendable": false});
+		pane.term = Some(super::super::surface::omp_chat(props, Input(tx)));
+		pane.agent.launching = true;
+		app.render();
+		for now in [0.0, 500.0, 1000.0] {
+			stencil_window::update(&mut app, now);
+		}
+		app.stage.reclaim_terms(&mut app.session);
+		super::super::stage::focus_grid(&mut app);
+		assert!(super::super::composer::run(&mut app, stencil_ui::EditCommand::SelectAll));
+		rx.drain().for_each(drop);
+
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "one" }));
+		for text in [" ", "world"] {
+			type_text(&mut app, text);
+		}
+		Doc::ui(&mut app).handle_input(InputEvent::KeyDown {
+			key:      stencil_ui::Key::Enter,
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		});
+		app.stage.reclaim_terms(&mut app.session);
+		drop(answer);
+		let deadline = Instant::now() + Duration::from_secs(10);
+		let mut sent = String::new();
+		while !(sent.contains("one") && sent.contains("world") && sent.contains('\r')) {
+			assert!(Instant::now() < deadline, "never sent it all: {sent}");
+			thread::sleep(Duration::from_millis(20));
+			shown(&mut app);
+			sent.extend(
+				rx.drain()
+					.map(|bytes| String::from_utf8(bytes).expect("UTF-8")),
+			);
+		}
+		let (before, _) = sent.split_once(" world\r").expect("the typing, whole");
+		assert!(before.contains("one"), "the paste goes first: {sent}");
+	}
+
+	/// The primary selection, `text` once `gate` closes.
+	#[derive(Clone)]
+	struct Primary(flume::Receiver<()>, Option<&'static str>);
+
+	impl stencil_window::Clipboard for Primary {
+		fn text(&self) -> Option<String> {
+			let _ = self.0.recv_timeout(Duration::from_secs(3));
+			self.1.map(str::to_owned)
+		}
+
+		fn data(&self) -> ClipboardData {
+			ClipboardData { text: self.text(), ..ClipboardData::default() }
+		}
+
+		fn types(&self) -> Vec<String> {
+			Vec::new()
+		}
+
+		fn flavors(&self, _types: &[&str]) -> Vec<(String, Vec<u8>)> {
+			Vec::new()
+		}
+
+		fn detach(&self) -> Option<Box<dyn stencil_window::Clipboard + Send>> {
+			Some(Box::new(self.clone()))
+		}
+
+		fn is_primary(&self) -> bool {
+			true
+		}
+	}
+
+	/// A middle click pastes in order like Edit ▸ Paste, but nothing without
+	/// a primary selection or once focus moved on; typing goes on after it.
+	#[test]
+	fn a_middle_click_pastes_only_text_and_only_where_focus_stays() {
+		let mut app = typing();
+		for (text, stays, typed, expected) in [
+			(Some("one"), true, "a", "^[[200~one^[[201~a"),
+			(None, true, "b", "^[[201~ab"),
+			(Some("two"), false, "c", "^[[201~abc"),
+		] {
+			let (answer, gate) = flume::bounded::<()>(0);
+			assert!(Doc::paste(&mut app, &Primary(gate, text)));
+			type_text(&mut app, typed);
+			if !stays {
+				app.ui.blur();
+			}
+			drop(answer);
+			until_shown(&mut app, expected);
+		}
+	}
+
+	/// A paste one window waits for holds no other window's input, and
+	/// theirs keep their own order.
+	#[test]
+	fn a_stalled_paste_holds_only_its_own_windows_typing() {
+		let (mut stalled, mut other) = (typing(), typing());
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut stalled, &Stalled { gate: gate.clone(), text: "one" }));
+		type_text(&mut stalled, "a");
+		type_text(&mut other, "free");
+		until_shown(&mut other, "free");
+		assert!(Doc::paste(&mut other, &Stalled { gate, text: "two" }));
+		type_text(&mut other, "b");
+		drop(answer);
+		until_shown(&mut other, "free^[[200~two^[[201~b");
+		until_shown(&mut stalled, "^[[200~one^[[201~a");
+	}
+
+	/// Broadcast input keeps its order in every terminal it reaches, and
+	/// closing the one the paste was for lets the others' typing go.
+	#[test]
+	fn a_broadcast_paste_keeps_its_place_until_its_pane_closes() {
+		let mut app = typing();
+		let peer = app.session.focus_id().expect("the first terminal");
+		app.session.split(crate::layout::Axis::Row);
+		show_pastes(&mut app);
+		let pane = app.session.focus_id().expect("the second terminal");
+		app.session.toggle_broadcast();
+		app.render();
+		super::super::stage::focus_grid(&mut app);
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "one" }));
+		type_text(&mut app, "a");
+		// A paste goes where the typing behind it went, whatever changed since.
+		app.session.toggle_broadcast();
+		drop(answer);
+		until_shown(&mut app, "^[[200~one^[[201~a");
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "alone" }));
+		app.session.toggle_broadcast();
+		drop(answer);
+		until_shown(&mut app, "^[[200~alone^[[201~");
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "gone" }));
+		type_text(&mut app, "b");
+		app.session.close_pane(pane);
+		app.session.focus(peer);
+		drop(answer);
+		until_shown(&mut app, "^[[200~one^[[201~ab");
+	}
+
+	/// What was typed into a sleeping pane behind a paste follows that paste
+	/// into the terminal it wakes to.
+	#[test]
+	fn typing_behind_a_paste_moves_to_the_terminal_that_replaces_it() {
+		let (mut app, mut woken) = (typing(), typing());
+		let (answer, gate) = flume::bounded::<()>(0);
+		assert!(Doc::paste(&mut app, &Stalled { gate, text: "one" }));
+		type_text(&mut app, "a");
+		let from = woken.session.focus_id().expect("a pane");
+		let term = woken.session.pane_mut(from).and_then(|p| p.term.take());
+		let to = app.session.focus_id().expect("a pane");
+		let pane = app.session.pane_mut(to).expect("the pane");
+		pane.install_mirror(term.expect("a terminal"));
+		type_text(&mut app, "b");
+		drop(answer);
+		until_shown(&mut app, "^[[200~one^[[201~ab");
 	}
 
 	/// A window reopens where it was while a display still shows enough of

@@ -2865,12 +2865,12 @@ impl Session {
 		let Some(pane) = self.pane(id) else {
 			return;
 		};
-		if pane.hibernated
-			&& let Some(queue) = pane.wake_input.as_ref().filter(|q| q.pending())
-		{
+		// Behind an earlier paste it waits in the terminal, asleep or not.
+		let hibernated = pane.hibernated && !pane.awaits_paste();
+		if hibernated && let Some(queue) = pane.wake_input.as_ref().filter(|q| q.pending()) {
 			queue.push(WakeInput::Paste(text.to_owned(), flavors));
 			self.wake_pane(id);
-		} else if pane.hibernated {
+		} else if hibernated {
 			// A selection sent from another tab must not need to mount the agent.
 			if let Some(client) = self.client_of(id) {
 				client.paste(hosts::native(id), text, flavors);

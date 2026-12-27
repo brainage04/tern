@@ -777,12 +777,18 @@ pub struct Terminal {
 	held:            Option<Vec<Held>>,
 	/// A host transferring earlier work to a newly resumed program.
 	deferred:        Option<Box<dyn DeferredInput>>,
+	/// The pastes still to come ([`Terminal::await_paste`]), oldest first,
+	/// each with the input that came after it.
+	awaited:         Vec<(u64, Vec<Held>)>,
+	/// The paste input lands as now ([`Terminal::land_paste`]).
+	landing:         Option<u64>,
 	/// Its program started with Tern's shell integration
 	/// ([`Terminal::integrated`]).
 	integrated:      bool,
 }
 
-/// Input held back for a shell's first prompt ([`Terminal::expect_prompt`]).
+/// Input held back for a shell's first prompt ([`Terminal::expect_prompt`])
+/// or behind a paste ([`Terminal::await_paste`]).
 enum Held {
 	/// Typed bytes.
 	Keys(Vec<u8>),
@@ -974,6 +980,8 @@ impl Terminal {
 			asking: None,
 			held: None,
 			deferred: None,
+			awaited: Vec::new(),
+			landing: None,
 			integrated,
 		})
 	}
@@ -1024,6 +1032,8 @@ impl Terminal {
 			asking: None,
 			held: None,
 			deferred: None,
+			awaited: Vec::new(),
+			landing: None,
 			integrated: false,
 		})
 	}
@@ -1054,6 +1064,8 @@ impl Terminal {
 			asking:              None,
 			held:                None,
 			deferred:            None,
+			awaited:             Vec::new(),
+			landing:             None,
 			integrated:          false,
 		}
 	}
@@ -1385,6 +1397,62 @@ impl Terminal {
 		self.deferred = input;
 	}
 
+	/// Holds the user input that follows behind paste `id`, whose text is
+	/// still to come, until [`Self::settle_paste`]. The program's output and
+	/// the answers to its queries go on. Ids ascend.
+	pub fn await_paste(&mut self, id: u64) {
+		self.awaited.push((id, Vec::new()));
+	}
+
+	/// While `id` is set, input goes where paste `id` was asked: ahead of what
+	/// was typed since, behind the pastes still awaited before it.
+	pub const fn land_paste(&mut self, id: Option<u64>) {
+		self.landing = id;
+	}
+
+	/// Stops waiting for paste `id`: it landed, was dropped or took too long.
+	/// The input behind it goes on, up to the pastes awaited before it.
+	pub fn settle_paste(&mut self, id: u64) {
+		let Some(at) = self.awaited.iter().position(|(paste, _)| *paste == id) else {
+			return;
+		};
+		let (_, held) = self.awaited.remove(at);
+		let landing = self.landing.replace(id);
+		for input in held {
+			match input {
+				Held::Keys(bytes) => self.write_key(&bytes),
+				Held::Paste(text, flavors) => self.paste(&text, flavors),
+			}
+		}
+		self.landing = landing;
+	}
+
+	/// Takes over the pastes `old`, which this terminal replaces, awaits.
+	pub fn take_awaited(&mut self, old: &mut Self) {
+		self.awaited = std::mem::take(&mut old.awaited);
+	}
+
+	/// Whether input written now waits behind a paste
+	/// ([`Self::await_paste`]).
+	#[must_use]
+	pub fn awaits_paste(&self) -> bool {
+		self.pastes_ahead() > 0
+	}
+
+	/// How many awaited pastes go before input written now.
+	fn pastes_ahead(&self) -> usize {
+		self
+			.landing
+			.map_or(self.awaited.len(), |id| self.awaited.partition_point(|(paste, _)| *paste < id))
+	}
+
+	/// What input written now waits with, behind a paste; `None` when it goes
+	/// to the program.
+	fn waiting(&mut self) -> Option<&mut Vec<Held>> {
+		let ahead = self.pastes_ahead();
+		self.awaited[..ahead].last_mut().map(|(_, held)| held)
+	}
+
 	/// Writes raw input and returns the viewport to the live screen. Writes to
 	/// an exited program are dropped, and so are host TSP events for a
 	/// surface the program has closed since the writer saw it
@@ -1393,6 +1461,10 @@ impl Terminal {
 	/// reaching the program.
 	pub fn write(&mut self, bytes: &[u8]) {
 		self.state.screen_mut().scroll_display(i32::MIN);
+		if let Some(held) = self.waiting() {
+			held.push(Held::Keys(bytes.to_vec()));
+			return;
+		}
 		if let Some(input) = &mut self.deferred {
 			input.write(bytes);
 			return;
@@ -1424,6 +1496,10 @@ impl Terminal {
 	/// the flavors are dropped. A remote terminal hands the paste to the far
 	/// end ([`Link::paste`]).
 	pub fn paste(&mut self, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+		if let Some(held) = self.waiting() {
+			held.push(Held::Paste(text.to_owned(), flavors));
+			return;
+		}
 		if let Some(input) = &mut self.deferred {
 			self.state.screen_mut().scroll_display(i32::MIN);
 			input.paste(text, flavors);
@@ -1498,6 +1574,13 @@ impl Terminal {
 		if bytes.is_empty() {
 			return false;
 		}
+		self.write_key(&bytes);
+		true
+	}
+
+	/// Writes the encoded key `bytes`, or signals the foreground process
+	/// group as [`Self::key`] says.
+	fn write_key(&mut self, bytes: &[u8]) {
 		// ^C at a question asked on the screen ends the question first.
 		#[cfg(unix)]
 		let asking = self.asking.is_some();
@@ -1506,13 +1589,13 @@ impl Terminal {
 		if bytes.len() == 1
 			&& !asking
 			&& self.deferred.is_none()
+			&& !self.awaits_paste()
 			&& self.screen().termios_signals()
 			&& self.signal_for_key(bytes[0])
 		{
-			return true;
+			return;
 		}
-		self.write(&bytes);
-		true
+		self.write(bytes);
 	}
 
 	/// Types `key` with `mods` as a press (`tern send BLOCK keys`, Carly's

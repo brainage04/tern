@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Keys typed right after a paste could reach a terminal before the pasted text
+
 ## 1.0.6
 
 ### Added

@@ -144,6 +144,8 @@ enum Ask {
 		pastes:  Vec<(u64, Paste)>,
 		/// The clipboard's other flavors ([`Tern::paste_into`]).
 		flavors: Vec<(String, Vec<u8>)>,
+		/// Its place among the input typed since, which waits for the answer.
+		place:   Option<super::window::Place>,
 	},
 	/// Ending processes: button 0 quits them (button 1 force quits them
 	/// where the box offers both), expanded only once confirmed.
@@ -291,8 +293,15 @@ pub fn hyperlink(app: &mut Tern, url: &str, open: impl FnOnce(&mut Tern) + 'stat
 /// program; one question covers them all, asking what the riskiest asks.
 pub fn paste(app: &mut Tern, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
 	let actions = &app.session.settings.paste;
-	let pastes: Vec<(u64, Paste)> = std::iter::once(pane)
-		.chain(super::broadcast::peers(app, pane))
+	// Those whose input waits for this paste, broadcasting still or not.
+	let panes = match &app.pastes.landing {
+		Some(place) => place.panes.clone(),
+		None => std::iter::once(pane)
+			.chain(super::broadcast::peers(app, pane))
+			.collect(),
+	};
+	let pastes: Vec<(u64, Paste)> = panes
+		.into_iter()
 		.filter_map(|id| {
 			let screen = app.session.pane(id)?.term.as_ref()?.screen();
 			let target = Target { at_prompt: screen.at_prompt(), bracketed: screen.bracketed_paste() };
@@ -333,7 +342,8 @@ pub fn paste(app: &mut Tern, pane: u64, text: &str, flavors: Vec<(String, Vec<u8
 		cancel:   Some(cancel),
 		checkbox: None,
 	};
-	ask(app, question, Ask::Paste { pastes, flavors });
+	let place = app.pastes.landing.take();
+	ask(app, question, Ask::Paste { pastes, flavors, place });
 }
 
 /// The buttons before Cancel that a paste question about `pastes` shows
@@ -1138,8 +1148,16 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		},
 		Ask::Link { open, .. } if button == 0 => open(app),
 		Ask::Link { url, .. } if button == 1 => app.ui.copy(url),
-		Ask::Paste { pastes, flavors } if button < paste_choices(&pastes) => {
-			paste_all(app, pastes, flavors, button);
+		Ask::Paste { pastes, flavors, place } => {
+			let land = |app: &mut Tern| {
+				if button < paste_choices(&pastes) {
+					paste_all(app, pastes, flavors, button);
+				}
+			};
+			match place {
+				Some(place) => super::window::land_in_place(app, place, land),
+				None => land(app),
+			}
 		},
 		Ask::Quit { host, targets, force } => {
 			let signal = match (force, button) {
