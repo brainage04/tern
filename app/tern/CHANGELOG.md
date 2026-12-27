@@ -15,7 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- `tern restart` could keep the old session daemon after an update changed the absolute symlink used to start Tern
+- `tern restart` could keep the old session daemon after an update changed the symlink used to start Tern
 
 ## 1.0.5
 

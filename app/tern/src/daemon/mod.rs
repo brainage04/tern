@@ -810,16 +810,25 @@ use transport::sid::elevated;
 #[cfg(native)]
 pub use whoami::main as whoami;
 
-/// The absolute name used to start this executable, if it still resolves
-/// to the running build. A bare command name says nothing about which
-/// directory on PATH supplied it.
+/// Resolve a shell's bare command name before the daemon changes directory.
 #[cfg(unix)]
 fn launch_link(exe: &std::path::Path) -> Option<PathBuf> {
-	let path = PathBuf::from(std::env::args_os().next()?);
-	if !path.is_absolute() || path == exe {
+	let name = PathBuf::from(std::env::args_os().next()?);
+	if name == exe {
 		return None;
 	}
-	(path.canonicalize().ok()? == exe).then_some(path)
+	let path = if name.parent()?.as_os_str().is_empty() {
+		std::env::split_paths(&std::env::var_os("PATH")?)
+			.map(|dir| dir.join(&name))
+			.find(|candidate| candidate.canonicalize().is_ok_and(|target| target == exe))?
+	} else {
+		if name.canonicalize().ok()? != exe {
+			return None;
+		}
+		name
+	};
+	let path = std::path::absolute(path).ok()?;
+	(path != exe).then_some(path)
 }
 
 /// Captured at startup, before an update can move the link to another build.
