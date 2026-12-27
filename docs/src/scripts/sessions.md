@@ -167,6 +167,17 @@ alike:
 | `waiting_input` | A question or permission prompt waits for you, or a prompt could not be delivered. |
 | `idle` | It rests: it finished, failed or never started. |
 | `exited` | Its program exited. `status_changed` never says this; `pane_exited` does. |
+
+## Tab alerts
+
+`tern mute BLOCK` silences alerts from every block in the same tab, including
+on your phone. Use `tern unmute BLOCK` to receive new alerts again.
+
+```sh
+tern mute @focused
+tern unmute @focused
+```
+
 ## Parking blocks from a shell
 
 `tern park BLOCK` parks a block as Park pane does: it leaves its tab, its

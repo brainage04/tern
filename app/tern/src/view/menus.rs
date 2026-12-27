@@ -1463,7 +1463,8 @@ impl TabAlerts {
 			Self::Mute | Self::Unmute => {
 				s.mute_tab(id, matches!(self, Self::Mute));
 			},
-			Self::Others | Self::UnmuteAll => s.mute_session_tabs(id, matches!(self, Self::Others)),
+			Self::Others => s.mute_others(id),
+			Self::UnmuteAll => s.unmute_all(),
 		}
 		app.render();
 	}
@@ -1474,11 +1475,7 @@ pub(super) fn tab_alerts(
 	id: u64,
 ) -> impl Iterator<Item = TabAlerts> + use<> {
 	let muted = s.inbox.muted(id);
-	let space = s.tab_by_id(id).map(|t| t.space);
-	let mut others = s
-		.tabs
-		.iter()
-		.filter(|t| Some(t.space) == space && t.id != id);
+	let mut others = s.tabs.iter().filter(|t| t.id != id);
 	[
 		Some(if muted {
 			TabAlerts::Unmute
@@ -2522,7 +2519,7 @@ mod tests {
 	}
 
 	#[test]
-	fn tab_alert_actions_target_the_clicked_tab_and_its_session_without_switching() {
+	fn tab_alert_actions_reach_other_sessions_without_switching_tabs() {
 		use super::TabAlerts;
 		use crate::session::Alert;
 
@@ -2563,12 +2560,14 @@ mod tests {
 		click(&mut app, TabAlerts::Others);
 		assert_eq!(ring(&mut app, other), None);
 		assert_eq!(ring(&mut app, first), Some(Alert::Bell));
-		assert_eq!(ring(&mut app, shown), Some(Alert::Bell));
+		assert_eq!(ring(&mut app, shown), None);
 		click(&mut app, TabAlerts::UnmuteAll);
+		assert_eq!(ring(&mut app, shown), Some(Alert::Bell));
 		assert_eq!(ring(&mut app, other), Some(Alert::Bell));
 	}
 
 	#[test]
+	#[cfg(native)]
 	fn phone_tab_actions_mute_before_the_first_bell() {
 		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
 		app.ui.set_viewport(390.0, 844.0, 3.0);

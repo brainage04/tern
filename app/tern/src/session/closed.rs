@@ -39,6 +39,7 @@ pub struct ClosedTab {
 	name:      Option<String>,
 	/// Its color label.
 	color:     Option<TabColor>,
+	muted:     bool,
 	/// Its resource ceilings.
 	limits:    Limits,
 	/// Its split tree, over the closed blocks' ids.
@@ -91,6 +92,7 @@ impl Session {
 			nth,
 			name: tab.name.clone(),
 			color: tab.color,
+			muted: self.inbox.muted(tab.id),
 			limits: tab.limits,
 			root: tab.root.clone(),
 			focus,
@@ -170,6 +172,9 @@ impl Session {
 			sheet.map_ids(map);
 		}
 		let tab = self.id_on(host);
+		if closed.muted {
+			self.inbox.muted.insert(tab);
+		}
 		// Before the tab that has its place now, else after its session's
 		// last tab.
 		let tabs = self.space_tabs(space);
@@ -234,6 +239,7 @@ mod tests {
 		assert_eq!(s.focus_id(), Some(first));
 		s.name_tab(s.tab().expect("a tab").id, Some("work"));
 		s.color_tab(s.tab().expect("a tab").id, Some(TabColor::Teal));
+		s.mute_tab(s.tab().expect("a tab").id, true);
 		s.new_tab_in(PathBuf::from("/tmp"));
 		let before = s.tabs.len();
 		let closed_at = before - 2;
@@ -264,6 +270,7 @@ mod tests {
 		assert_eq!(s.tabs.len(), before);
 		assert_eq!(s.panes.len(), panes);
 		assert_eq!(s.nav.active, closed_at, "back in its place, and shown");
+		assert!(s.inbox.muted(s.tabs[closed_at].id));
 		assert_eq!(shape(&s, closed_at), was);
 		assert_eq!(s.closed_tabs().count(), 0);
 		assert!(!s.reopen_closed_tab(None), "nothing left to reopen");

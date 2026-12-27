@@ -440,8 +440,7 @@ impl Daemon {
 		}
 		if self.push.revision != self.windows.revision {
 			self.push.revision = self.windows.revision;
-			let muted = &mut self.push.muted;
-			muted.clear();
+			let mut muted = stencil_hash::HashSet::default();
 			for (key, json) in &self.windows.layouts {
 				if !json.contains("\"muted\"") {
 					continue;
@@ -455,10 +454,13 @@ impl Daemon {
 					Err(error) => tracing::warn!(window = %key, %error, "cannot read muted tabs"),
 				}
 			}
-			for live in self.push.surfaces.values_mut() {
-				live.owed.retain(|owed| !muted.contains(&owed.push.pane));
+			if self.push.muted != muted {
+				for live in self.push.surfaces.values_mut() {
+					live.owed.retain(|owed| !muted.contains(&owed.push.pane));
+				}
+				self.push.muted = muted;
+				self.push.stale = true;
 			}
-			self.push.stale = true;
 		}
 		let mut turned = false;
 		let mut panes = (0, 0_u64, 0_u64);
@@ -653,11 +655,12 @@ impl Daemon {
 			.collect();
 		let asking = &self.panes;
 		asks.keep(|pane| {
-			asking.get(&pane).is_some_and(|p| {
-				p.attention
-					.prompt()
-					.is_some_and(crate::attention::Prompt::answerable)
-			})
+			!self.push.muted.contains(&pane)
+				&& asking.get(&pane).is_some_and(|p| {
+					p.attention
+						.prompt()
+						.is_some_and(crate::attention::Prompt::answerable)
+				})
 		});
 		self.push.ask_due = asks
 			.expires(at)

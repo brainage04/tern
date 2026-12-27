@@ -2791,6 +2791,7 @@ impl Session {
 	fn remove_tab(&mut self, index: usize) -> Tab {
 		let tab = self.tabs.remove(index);
 		self.unlink_tab_name(tab.space, tab.id);
+		self.inbox.muted.remove(&tab.id);
 		tracing::debug!(id = tab.id, "tab closed");
 		self
 			.plugin

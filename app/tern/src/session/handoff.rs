@@ -46,6 +46,7 @@ struct Shape {
 	name:   Option<String>,
 	/// Its color label.
 	color:  Option<TabColor>,
+	muted:  bool,
 	/// Its resource ceilings.
 	limits: Limits,
 	/// Its split tree.
@@ -159,8 +160,9 @@ impl Session {
 		}
 		let at = self.tab_index(tab)?;
 		tracing::debug!(id = tab, "tab released to another window");
+		let muted = self.inbox.muted(tab);
 		let Tab { id, name, color, limits, root, focus, zoomed, pips, .. } = self.remove_tab(at);
-		let shape = Shape { id, name, color, limits, root, focus, zoomed, pips };
+		let shape = Shape { id, name, color, muted, limits, root, focus, zoomed, pips };
 		let panes = shape
 			.root
 			.leaves()
@@ -275,7 +277,10 @@ impl Session {
 			self.push_pane(pane);
 		}
 		let tab = match tab {
-			Some(Shape { id, name, color, limits, root, focus, zoomed, pips }) => {
+			Some(Shape { id, name, color, muted, limits, root, focus, zoomed, pips }) => {
+				if muted {
+					self.inbox.muted.insert(id);
+				}
 				Tab { pips, name, color, limits, root, focus, zoomed, ..Tab::alone(id, space, focus) }
 			},
 			None => Tab {
@@ -345,6 +350,21 @@ mod tests {
 		s.attach(client.clone(), welcome);
 		s.set_wake(Wake::Noop);
 		(s, client, sent)
+	}
+
+	#[test]
+	fn a_muted_tab_stays_quiet_in_another_window() {
+		let (mut from, client, _) = window("2", 1 << 20);
+		let (mut to, ..) = window("", 2 << 20);
+		client.hear(Reply::Panes { epoch: 1, panes: Vec::new() });
+		from.poll();
+		let tab = from.tab().unwrap().id;
+		let pane = from.focus_id().unwrap();
+		from.mute_tab(tab, true);
+		to.adopt_pane(from.release_tab(tab).expect("move tab"));
+		assert_eq!(to.focus_id(), Some(pane));
+		to.record(pane, crate::session::Alert::Bell, String::new());
+		assert!(to.inbox.is_empty());
 	}
 
 	/// The panes (native ids) the last structure in `sent` names.

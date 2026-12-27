@@ -17,7 +17,7 @@
 //! lives: a tab past [`CHATTY`] is chatty, and the Notification Center
 //! asks whether to keep hearing it or mute it ([`Inbox::chatty`]).
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use stencil_term::status::State;
 use tern_surface::text::is_icon;
@@ -248,7 +248,7 @@ pub struct Inbox {
 	clock:            bool,
 	/// Tabs whose alerts are muted ([`Session::mute_tab`]): nothing they do
 	/// is recorded.
-	pub(crate) muted: Vec<u64>,
+	pub(crate) muted: BTreeSet<u64>,
 	/// Bells each tab rang out of sight since the window opened.
 	bells:            Vec<(u64, u32)>,
 	/// Tabs whose chatty prompt was answered Keep: never asked again.
@@ -262,7 +262,7 @@ impl Inbox {
 			entries: Vec::new(),
 			next: 0,
 			clock,
-			muted: Vec::new(),
+			muted: BTreeSet::new(),
 			bells: Vec::new(),
 			kept: Vec::new(),
 		}
@@ -535,37 +535,32 @@ impl Session {
 	/// Mutes tab `tab`'s alerts (`on`), taking its entries out (returned, for
 	/// Undo), or lets them through again.
 	pub fn mute_tab(&mut self, tab: u64, on: bool) -> Vec<Entry> {
-		self.inbox.muted.retain(|&t| t != tab);
 		if !on {
+			self.inbox.muted.remove(&tab);
 			self.version += 1;
 			return Vec::new();
 		}
-		self.inbox.muted.push(tab);
-		self.clear_muted_entries()
+		self.inbox.muted.insert(tab);
+		self.clear_muted_entries(Some(tab))
 	}
 
-	pub(crate) fn mute_session_tabs(&mut self, tab: u64, others: bool) {
-		let Some(space) = self.tab_by_id(tab).map(|t| t.space) else {
+	pub(crate) fn mute_others(&mut self, tab: u64) {
+		if self.tab_by_id(tab).is_none() {
 			return;
-		};
-		let tabs = &self.tabs;
-		self.inbox.muted.retain(|&id| {
-			(others && id == tab) || !tabs.iter().any(|t| t.id == id && t.space == space)
-		});
-		if others {
-			self.inbox.muted.extend(
-				tabs
-					.iter()
-					.filter(|t| t.space == space && t.id != tab)
-					.map(|t| t.id),
-			);
-			self.clear_muted_entries();
-		} else {
-			self.version += 1;
 		}
+		self
+			.inbox
+			.muted
+			.extend(self.tabs.iter().map(|t| t.id).filter(|&id| id != tab));
+		self.clear_muted_entries(None);
 	}
 
-	pub(crate) fn clear_muted_entries(&mut self) -> Vec<Entry> {
+	pub(crate) fn unmute_all(&mut self) {
+		self.inbox.muted.clear();
+		self.version += 1;
+	}
+
+	pub(crate) fn clear_muted_entries(&mut self, only: Option<u64>) -> Vec<Entry> {
 		let seqs: Vec<u64> = self
 			.inbox
 			.entries()
@@ -573,7 +568,7 @@ impl Session {
 			.filter(|e| {
 				self
 					.pane_tab(e.pane)
-					.is_some_and(|t| self.inbox.muted(t.id))
+					.is_some_and(|t| only.map_or_else(|| self.inbox.muted(t.id), |id| t.id == id))
 			})
 			.map(|e| e.seq)
 			.collect();

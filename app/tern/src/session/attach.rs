@@ -1873,6 +1873,7 @@ impl Session {
 			let local = |id: &u64| host_of(*id) == LOCAL;
 			self.panes.retain(|p| !local(&p.id));
 			self.tabs.retain(|t| !local(&t.id));
+			self.inbox.muted.retain(|id| !local(id));
 			self.nav.recent.retain(|s, _| !local(s));
 			self.spaces.retain(|s| !local(&s.id));
 			self.fresh = None;
@@ -2415,7 +2416,7 @@ impl Session {
 		self.inbox.muted.retain(|&id| host_of(id) != host);
 		for t in &s.tabs {
 			if t.muted {
-				self.inbox.muted.push(tag(t.id));
+				self.inbox.muted.insert(tag(t.id));
 			}
 			if let Some(path) = &t.files {
 				let key = crate::filetree::RootKey { host, path: path.clone() };
@@ -2450,7 +2451,7 @@ impl Session {
 		let closed = self.drop_missing_leaves(host);
 		self.settle_parks(host);
 		if !self.inbox.muted.is_empty() && !self.inbox.is_empty() {
-			self.clear_muted_entries();
+			self.clear_muted_entries(None);
 		}
 		self.rescue_orphans(host, s.active.map(tag));
 		self.settle_fullscreen(host);
