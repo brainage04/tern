@@ -141,6 +141,8 @@ fn main() -> ExitCode {
 	// window's startup timeline counts the waits below too
 	// (`stencil_window::perf`).
 	stencil_window::perf::launch_mark("main");
+	#[cfg(unix)]
+	std::sync::LazyLock::force(&tern::daemon::LAUNCH_LINK);
 	// Every mode is Tern: the daemon, the remote tools and the scripting
 	// commands name launch agents, secrets and data folders after its
 	// identity, as the window does.
@@ -493,8 +495,7 @@ fn detach() -> bool {
 	let Ok(exe) = std::env::current_exe() else {
 		return false;
 	};
-	let mut command = std::process::Command::new(exe);
-	tern::daemon::preserve_launch_link(&mut command);
+	let mut command = std::process::Command::new(tern::daemon::launch_program(exe));
 	command
 		.args(std::env::args_os().skip(1))
 		.env(DETACHED_ENV, "1")

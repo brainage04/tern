@@ -523,9 +523,7 @@ impl Exe {
 			)
 		})?;
 		let mut exe = Self::at(path)?;
-		if let Some(link) = crate::daemon::launch_link(&exe.path) {
-			exe.path = link;
-		}
+		exe.path = crate::daemon::launch_program(exe.path);
 		Ok(exe)
 	}
 
@@ -650,6 +648,7 @@ mod tests {
 			assert_eq!(installed, link);
 			let new = Path::new("/bin/sh").canonicalize().expect("shell");
 			assert_eq!(installed.canonicalize().expect("new target"), new);
+			assert_eq!(Exe::current().expect("same process").path, link);
 		} else {
 			assert!(exe.replaced().is_err(), "not an absolute name for this build");
 		}

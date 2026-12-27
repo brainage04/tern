@@ -822,11 +822,26 @@ fn launch_link(exe: &std::path::Path) -> Option<PathBuf> {
 	(path.canonicalize().ok()? == exe).then_some(path)
 }
 
-/// Pass the launch name through a detached window or daemon without
-/// changing the executable it starts. The daemon checks it again before
-/// following it on restart.
+/// Captured at startup, before an update can move the link to another build.
 #[cfg(unix)]
-pub fn preserve_launch_link(command: &mut std::process::Command) {
+pub static LAUNCH_LINK: std::sync::LazyLock<Option<PathBuf>> =
+	std::sync::LazyLock::new(|| launch_link(&std::env::current_exe().ok()?));
+
+/// Start another copy through the launch link, but leave a bundle's
+/// separate helper and an explicitly requested other build alone.
+pub fn launch_program(exe: PathBuf) -> PathBuf {
+	#[cfg(unix)]
+	if let Some(link) = LAUNCH_LINK.as_ref()
+		&& std::env::current_exe().is_ok_and(|own| own == exe)
+	{
+		return link.clone();
+	}
+	exe
+}
+
+/// A login helper must run the service's own build, even after an update.
+#[cfg(all(unix, any(hosts, desktop)))]
+fn preserve_launch_link(command: &mut std::process::Command) {
 	use std::os::unix::process::CommandExt as _;
 
 	if let Ok(exe) = std::env::current_exe()

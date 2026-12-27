@@ -2619,6 +2619,10 @@ pub fn relaunch(why: Relaunch, windows: &[String], place: &Place) -> Result<(), 
 			)
 		})?,
 	};
+	let exe = match why {
+		Relaunch::Restart => crate::daemon::launch_program(exe),
+		Relaunch::Update => exe,
+	};
 	let mut command = Command::new(exe);
 	if why == Relaunch::Update {
 		command.env(RESTARTED_ENV, "1");

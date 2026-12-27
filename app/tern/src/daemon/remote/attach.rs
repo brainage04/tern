@@ -319,7 +319,7 @@ fn pick<'a>(host: &str, windows: &'a [Window]) -> Result<&'a Window, String> {
 /// from this process (on macOS responsible for itself,
 /// `stencil_os::responsibility`, as Tern opened from the Dock is).
 fn launch(url: &str) -> io::Result<()> {
-	let mut command = Command::new(std::env::current_exe()?);
+	let mut command = Command::new(crate::daemon::launch_program(std::env::current_exe()?));
 	command
 		.arg(stencil_platform::OPEN_URL_FLAG)
 		.arg(url)

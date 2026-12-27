@@ -153,7 +153,8 @@ impl Tray {
 			})
 			.map(|exe| {
 				let tern = <crate::view::Tern as stencil_window::App>::identity();
-				stencil_platform::helper_program(&tern, &exe)
+				let helper = stencil_platform::helper_program(&tern, &exe);
+				crate::daemon::launch_program(helper)
 			});
 		let watch = launch.as_ref().and_then(|_| watch_setting(notes));
 		Self { launch, wanted, _watch: watch, ..Self::none() }

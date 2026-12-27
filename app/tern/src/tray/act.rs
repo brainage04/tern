@@ -399,6 +399,7 @@ pub fn launch() -> Result<(), String> {
 	if let Some(bundle) = bundle(&exe) {
 		return crate::firstrun::open(&bundle);
 	}
+	let exe = crate::daemon::launch_program(exe);
 	let mut command = Command::new(&exe);
 	// Home, where launchers start Tern: on Linux any other directory would
 	// get a tab of its own.

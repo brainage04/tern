@@ -950,7 +950,8 @@ fn start_daemon(socket: &Path, window: &str) -> io::Result<Script> {
 /// responsible for itself, `stencil_os::responsibility`, as Tern opened
 /// from the Dock is): it attaches to the daemon and shows what it keeps.
 fn launch_window(dir: &Path) -> io::Result<()> {
-	let mut command = std::process::Command::new(std::env::current_exe()?);
+	let mut command =
+		std::process::Command::new(crate::daemon::launch_program(std::env::current_exe()?));
 	command
 		.arg("--dir")
 		.arg(dir)
