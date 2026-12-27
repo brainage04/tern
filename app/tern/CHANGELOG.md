@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Mute alerts for one tab or all other tabs in the window from the tab menu, with your choice saved across devices and restarts
+- `tern mute BLOCK` and `tern unmute BLOCK` control alerts for the block's tab
+
 ## 1.0.6
 
 ### Added

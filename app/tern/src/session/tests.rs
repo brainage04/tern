@@ -609,6 +609,11 @@ fn what_a_program_says_it_does_marks_it_out_of_sight_in_place_of_its_notices() {
 	assert_eq!(s.pane(other).map(|p| p.signals.turns), Some(0));
 	assert_eq!(entries(&s).first(), Some(&(other, Alert::Waiting, String::from("Complete"))));
 	assert!(!toasted(&s, agent) && toasted(&s, other));
+	s.out.toasts.clear();
+	s.mute_tab(s.tab().expect("split tab").id, true);
+	play(&mut s, 1, COMPLETE);
+	assert!(!toasted(&s, other));
+	assert!(s.inbox.is_empty());
 }
 
 #[test]

@@ -1379,6 +1379,7 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 	// The horizontal strip has no session heading to right-click. Target
 	// this tab's session without switching tabs to change its lock.
 	items.insert(lock_at, session_lock(app, space));
+	items.splice(lock_at..lock_at, alert_rows(app, id));
 	let menu = open(app, x, y, invoker, items);
 	at_pointer(app, menu, invoker);
 	draft(app, menu, id);
@@ -1436,6 +1437,74 @@ fn opening(mut row: MenuItem, id: u64) -> MenuItem {
 		}));
 	}
 	row
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TabAlerts {
+	Mute,
+	Unmute,
+	Others,
+	UnmuteAll,
+}
+
+impl TabAlerts {
+	pub(super) fn label(self) -> Cow<'static, str> {
+		match self {
+			Self::Mute => stencil_i18n::tr!("core.menus.mute_alerts"),
+			Self::Unmute => stencil_i18n::tr!("core.menus.unmute_alerts"),
+			Self::Others => stencil_i18n::tr!("core.menus.mute_others"),
+			Self::UnmuteAll => stencil_i18n::tr!("core.menus.unmute_all"),
+		}
+	}
+
+	pub(super) fn apply(self, app: &mut Tern, id: u64) {
+		let s = &mut app.session;
+		match self {
+			Self::Mute | Self::Unmute => {
+				s.mute_tab(id, matches!(self, Self::Mute));
+			},
+			Self::Others | Self::UnmuteAll => s.mute_session_tabs(id, matches!(self, Self::Others)),
+		}
+		app.render();
+	}
+}
+
+pub(super) fn tab_alerts(
+	s: &crate::session::Session,
+	id: u64,
+) -> impl Iterator<Item = TabAlerts> + use<> {
+	let muted = s.inbox.muted(id);
+	let space = s.tab_by_id(id).map(|t| t.space);
+	let mut others = s
+		.tabs
+		.iter()
+		.filter(|t| Some(t.space) == space && t.id != id);
+	[
+		Some(if muted {
+			TabAlerts::Unmute
+		} else {
+			TabAlerts::Mute
+		}),
+		others
+			.clone()
+			.any(|t| !s.inbox.muted(t.id))
+			.then_some(TabAlerts::Others),
+		others
+			.any(|t| s.inbox.muted(t.id))
+			.then_some(TabAlerts::UnmuteAll),
+	]
+	.into_iter()
+	.flatten()
+}
+
+fn alert_rows(app: &Tern, id: u64) -> impl Iterator<Item = MenuItem> + use<> {
+	tab_alerts(&app.session, id).map(move |action| {
+		MenuItem::new(action.label())
+			.lead(Icon::Bell)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| action.apply(app, id));
+			})
+	})
 }
 
 fn session_lock(app: &Tern, space: u64) -> MenuItem {
@@ -1769,6 +1838,7 @@ pub fn overview_tab(app: &mut Tern, id: u64, anchor: NodeId, x: f32, y: f32) {
 	}
 	items.push(MenuItem::separator());
 	items.extend(limit_rows(app, id));
+	items.extend(alert_rows(app, id));
 	items.extend([
 		MenuItem::separator(),
 		MenuItem::new(stencil_i18n::tr!("core.menus.close_tab"))
@@ -2449,6 +2519,75 @@ mod tests {
 		app.drain_deferred();
 		assert_eq!(app.session.space_of(space).expect("renamed session").name, "After");
 		assert!(!super::editing(&app), "the editor closes after saving");
+	}
+
+	#[test]
+	fn tab_alert_actions_target_the_clicked_tab_and_its_session_without_switching() {
+		use super::TabAlerts;
+		use crate::session::Alert;
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let target = app.session.tab().unwrap().id;
+		let first = app.session.focus_id().unwrap();
+		app.session.new_tab();
+		let other = app.session.focus_id().unwrap();
+		app.session.new_space(Some(String::from("work")));
+		let shown = app.session.focus_id().unwrap();
+		app.render();
+
+		let click = |app: &mut Tern, action: TabAlerts| {
+			super::tab_menu(app, None, Some(target), 100.0, 100.0);
+			app.drain_deferred();
+			let label = action.label();
+			let row = app
+				.ui
+				.query_all(".mi")
+				.unwrap()
+				.into_iter()
+				.find(|&n| app.ui.text_content(n) == label)
+				.expect("tab alert action");
+			assert!(app.ui.click(row));
+			app.drain_deferred();
+			assert_eq!(app.session.focus_id(), Some(shown));
+		};
+		let ring = |app: &mut Tern, pane| {
+			app.session.record(pane, Alert::Bell, String::new());
+			app.session.pane(pane).unwrap().signals.alert
+		};
+		click(&mut app, TabAlerts::Mute);
+		assert_eq!(ring(&mut app, first), None);
+		click(&mut app, TabAlerts::Unmute);
+		assert_eq!(ring(&mut app, first), Some(Alert::Bell));
+		assert_eq!(ring(&mut app, other), Some(Alert::Bell));
+		click(&mut app, TabAlerts::Others);
+		assert_eq!(ring(&mut app, other), None);
+		assert_eq!(ring(&mut app, first), Some(Alert::Bell));
+		assert_eq!(ring(&mut app, shown), Some(Alert::Bell));
+		click(&mut app, TabAlerts::UnmuteAll);
+		assert_eq!(ring(&mut app, other), Some(Alert::Bell));
+	}
+
+	#[test]
+	fn phone_tab_actions_mute_before_the_first_bell() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		phone::Script::Phone(None).run(&mut app).unwrap();
+		app.render();
+		let id = app.session.focus_id().unwrap();
+		super::super::phone_actions::open(&mut app);
+		let row = app
+			.ui
+			.query_all(".ps-actions .ps-row")
+			.unwrap()
+			.into_iter()
+			.find(|&n| app.ui.text_content(n) == super::TabAlerts::Mute.label())
+			.expect("mute alerts");
+		assert!(app.ui.click(row));
+		app.drain_deferred();
+		app.session
+			.record(id, crate::session::Alert::Bell, String::new());
+		assert!(app.session.inbox.is_empty());
 	}
 
 	#[test]

@@ -721,6 +721,41 @@ fn relayed(socket: &Path, window: &Client, args: &[&str], answer: &str) -> (Stri
 }
 
 #[test]
+fn muted_tabs_follow_windows_and_survive_a_restart() {
+	let d = daemon("mute");
+	let (mut first, block) = window(&d.socket);
+	let tab = first.tab().unwrap().id;
+	let (mirror, welcome) = connect(&d.socket);
+	let mut second = Session::new(Settings::default(), std::env::temp_dir(), true);
+	second.attach(mirror, welcome);
+	second.record(block, tern::session::Alert::Bell, String::new());
+	assert!(!second.inbox.is_empty());
+	first.mute_tab(tab, true);
+	first.publish();
+	eventually("the other window clears the tab's alerts", || {
+		frame(&mut second);
+		(second.inbox.muted(tab) && second.inbox.is_empty()).then_some(())
+	});
+	drop(first);
+	drop(second);
+	let (client, _) = connect(&d.socket);
+	restart_leaving(&d.socket, client);
+	let (client, welcome) = connect(&d.socket);
+	let mut back = Session::new(Settings::default(), std::env::temp_dir(), true);
+	back.attach(client, welcome);
+	assert!(back.inbox.muted(tab));
+	for (cmd, muted) in [("unmute", false), ("mute", true)] {
+		ok(&d.socket, &[cmd, &block.to_string()]);
+		eventually(cmd, || {
+			frame(&mut back);
+			(back.inbox.muted(tab) == muted).then_some(())
+		});
+		back.record(block, tern::session::Alert::Bell, String::new());
+		assert_eq!(back.inbox.is_empty(), muted);
+	}
+}
+
+#[test]
 fn park_and_unpark_ask_the_window_showing_the_sessions() {
 	let d = daemon("park");
 	let (window, welcome) = connect(&d.socket);

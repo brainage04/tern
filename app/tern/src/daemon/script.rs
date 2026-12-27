@@ -1601,6 +1601,18 @@ impl Script {
 		})
 	}
 
+	/// Sets whether the tab holding `pane` sends alerts.
+	///
+	/// # Errors
+	/// When `pane` is in no tab.
+	pub fn mute_tab(&mut self, pane: u64, muted: bool) -> io::Result<()> {
+		self.commit(&[], |s| {
+			let at = s.structure.tab_of(pane).ok_or_else(|| not_in_tab(pane))?;
+			s.structure.tabs[at].muted = muted;
+			Ok(())
+		})
+	}
+
 	/// Focuses block `pane` in its tab and shows that tab: the windows of
 	/// the window key this script connected as switch to it, others don't.
 	///
@@ -2533,6 +2545,7 @@ impl SavedTab {
 			space,
 			name: None,
 			color: None,
+			muted: false,
 			limits: Limits::NONE,
 			root: Node::Leaf(pane),
 			focus: pane,
@@ -2617,7 +2630,7 @@ impl SavedTab {
 
 	/// Every block in reading order, each leaf's `PiPs` right after it,
 	/// then what lies on its plane, each sheet's tiles right after it.
-	fn blocks(&self) -> Vec<u64> {
+	pub(super) fn blocks(&self) -> Vec<u64> {
 		self
 			.root
 			.leaves()

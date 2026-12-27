@@ -144,6 +144,9 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			(Some(at), Some(was)) if same(was, &theirs.tabs[at]) => theirs.tabs[at] = tab.clone(),
 			// Both did: theirs, with the blocks the window opened in it.
 			(Some(at), _) => {
+				if was.is_some_and(|base| base.muted != tab.muted) {
+					theirs.tabs[at].muted = tab.muted;
+				}
 				for id in blocks(tab) {
 					if opened.contains(&id) {
 						place(&mut theirs.tabs[at], tab, id);
@@ -431,6 +434,17 @@ mod tests {
 		let s = rebase(&base, &mine, theirs);
 		assert_eq!(tabs(&s), [(10, vec![2, 3]), (11, vec![5])]);
 		assert_eq!(panes(&s), [2, 3, 5]);
+	}
+
+	#[test]
+	fn muting_survives_a_concurrent_split() {
+		let base = structure(vec![(10, leaf(2))]);
+		let mut mine = base.clone();
+		mine.tabs[0].muted = true;
+		let theirs = structure(vec![(10, split(20, leaf(2), leaf(3)))]);
+		let merged = rebase(&base, &mine, theirs);
+		assert!(merged.tabs[0].muted);
+		assert_eq!(tabs(&merged), [(10, vec![2, 3])]);
 	}
 
 	#[test]

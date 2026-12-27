@@ -241,18 +241,18 @@ impl Entry {
 #[derive(Debug, Default)]
 pub struct Inbox {
 	/// Entries, newest first.
-	entries: Vec<Entry>,
+	entries:          Vec<Entry>,
 	/// The next sequence number.
-	next:    u64,
+	next:             u64,
 	/// Entries note the wall time (never in headless sessions).
-	clock:   bool,
+	clock:            bool,
 	/// Tabs whose alerts are muted ([`Session::mute_tab`]): nothing they do
 	/// is recorded.
-	muted:   Vec<u64>,
+	pub(crate) muted: Vec<u64>,
 	/// Bells each tab rang out of sight since the window opened.
-	bells:   Vec<(u64, u32)>,
+	bells:            Vec<(u64, u32)>,
 	/// Tabs whose chatty prompt was answered Keep: never asked again.
-	kept:    Vec<u64>,
+	kept:             Vec<u64>,
 }
 
 impl Inbox {
@@ -515,9 +515,12 @@ impl Session {
 		let alive: Vec<Entry> = entries
 			.into_iter()
 			.filter(|e| {
-				self
-					.pane(e.pane)
-					.is_some_and(|p| e.kind != Kind::StatusWait || p.state() == Some(State::Blocked))
+				!self
+					.pane_tab(e.pane)
+					.is_some_and(|t| self.inbox.muted(t.id))
+					&& self
+						.pane(e.pane)
+						.is_some_and(|p| e.kind != Kind::StatusWait || p.state() == Some(State::Blocked))
 			})
 			.collect();
 		#[expect(
@@ -538,13 +541,46 @@ impl Session {
 			return Vec::new();
 		}
 		self.inbox.muted.push(tab);
+		self.clear_muted_entries()
+	}
+
+	pub(crate) fn mute_session_tabs(&mut self, tab: u64, others: bool) {
+		let Some(space) = self.tab_by_id(tab).map(|t| t.space) else {
+			return;
+		};
+		let tabs = &self.tabs;
+		self.inbox.muted.retain(|&id| {
+			(others && id == tab) || !tabs.iter().any(|t| t.id == id && t.space == space)
+		});
+		if others {
+			self.inbox.muted.extend(
+				tabs
+					.iter()
+					.filter(|t| t.space == space && t.id != tab)
+					.map(|t| t.id),
+			);
+			self.clear_muted_entries();
+		} else {
+			self.version += 1;
+		}
+	}
+
+	pub(crate) fn clear_muted_entries(&mut self) -> Vec<Entry> {
 		let seqs: Vec<u64> = self
 			.inbox
 			.entries()
 			.iter()
-			.filter(|e| self.pane_tab(e.pane).is_some_and(|t| t.id == tab))
+			.filter(|e| {
+				self
+					.pane_tab(e.pane)
+					.is_some_and(|t| self.inbox.muted(t.id))
+			})
 			.map(|e| e.seq)
 			.collect();
+		if seqs.is_empty() {
+			self.version += 1;
+			return Vec::new();
+		}
 		self.take_entries(&seqs)
 	}
 

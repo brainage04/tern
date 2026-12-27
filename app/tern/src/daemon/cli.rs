@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The commands, as `tern <command>` (`crate::completion` completes each).
-pub(crate) const COMMANDS: [&str; 35] = [
+pub(crate) const COMMANDS: [&str; 37] = [
 	"ls",
 	"inspect",
 	"new",
@@ -44,6 +44,8 @@ pub(crate) const COMMANDS: [&str; 35] = [
 	"park",
 	"unpark",
 	"rename",
+	"mute",
+	"unmute",
 	"focus",
 	"close",
 	"kill",
@@ -73,7 +75,7 @@ pub(crate) const COMMANDS: [&str; 35] = [
 /// Every command's syntax, a line each (some take two), as `tern <command>
 /// --help` and a wrong call show them (`crate::completion` completes every
 /// flag they name).
-pub(crate) const SYNTAX: [(&str, &str); 53] = [
+pub(crate) const SYNTAX: [(&str, &str); 55] = [
 	("ls", "tern ls [--json]                          "),
 	("inspect", "tern inspect [--json]                     "),
 	("new", "tern new session NAME [LAUNCH]            "),
@@ -88,6 +90,8 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 	("park", "tern park BLOCK                           "),
 	("unpark", "tern unpark BLOCK [SESSION] [--no-focus]  "),
 	("rename", "tern rename SESSION|BLOCK NAME            "),
+	("mute", "tern mute BLOCK"),
+	("unmute", "tern unmute BLOCK"),
 	("focus", "tern focus BLOCK                          "),
 	("close", "tern close BLOCK"),
 	("kill", "tern kill session SESSION"),
@@ -149,6 +153,8 @@ const SYNTAX_DESCRIPTIONS: [Option<&str>; SYNTAX.len()] = [
 	Some("daemon.cli.park_summary"),
 	Some("daemon.cli.unpark_summary"),
 	Some("daemon.cli.rename_summary"),
+	None,
+	None,
 	Some("daemon.cli.focus_summary"),
 	None,
 	None,
@@ -753,6 +759,14 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			}
 			let block = script.resolve(target)?;
 			script.rename_tab(block, Some(*name))?;
+			done(json, "block", block)?;
+			Ok(ExitCode::SUCCESS)
+		},
+		("mute" | "unmute", [block]) => {
+			args.allow(&[])?;
+			let mut script = args.script()?;
+			let block = script.resolve(block)?;
+			script.mute_tab(block, name == "mute")?;
 			done(json, "block", block)?;
 			Ok(ExitCode::SUCCESS)
 		},

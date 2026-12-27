@@ -113,6 +113,9 @@ pub(super) struct Pushes {
 	sender:   Sender,
 	/// How the panes stood at the last look.
 	watched:  BTreeMap<u64, Watched>,
+	/// Blocks of muted tabs at this revision of the window layouts.
+	muted:    stencil_hash::HashSet<u64>,
+	revision: u64,
 	/// When a push held back while somebody looked is due.
 	next:     Option<Instant>,
 	/// The panes of the last look: how many, their ids' sum and the sum of
@@ -163,6 +166,8 @@ impl Pushes {
 				sent.send(Note::Push(outcome));
 			}),
 			watched: BTreeMap::new(),
+			muted: stencil_hash::HashSet::default(),
+			revision: 0,
 			next: None,
 			panes: None,
 			host: identity::hostname(),
@@ -433,6 +438,28 @@ impl Daemon {
 		if self.push.store.grants().is_empty() {
 			return;
 		}
+		if self.push.revision != self.windows.revision {
+			self.push.revision = self.windows.revision;
+			let muted = &mut self.push.muted;
+			muted.clear();
+			for (key, json) in &self.windows.layouts {
+				if !json.contains("\"muted\"") {
+					continue;
+				}
+				match serde_json::from_str::<crate::session::attach::Structure>(json) {
+					Ok(layout) => {
+						for tab in layout.tabs.iter().filter(|t| t.muted) {
+							muted.extend(tab.blocks());
+						}
+					},
+					Err(error) => tracing::warn!(window = %key, %error, "cannot read muted tabs"),
+				}
+			}
+			for live in self.push.surfaces.values_mut() {
+				live.owed.retain(|owed| !muted.contains(&owed.push.pane));
+			}
+			self.push.stale = true;
+		}
 		let mut turned = false;
 		let mut panes = (0, 0_u64, 0_u64);
 		for (&id, pane) in self.panes.iter().filter(|(_, p)| p.shadow.is_none()) {
@@ -472,12 +499,15 @@ impl Daemon {
 			.panes
 			.iter_mut()
 			.filter(|(_, p)| p.shadow.is_none())
-			.map(|(&pane, p)| Fact {
-				pane,
-				label: p.label(),
-				state: p.attention.state(),
-				message: p.attention.message().to_owned(),
-				entered: p.attention.take_entered(),
+			.filter_map(|(&pane, p)| {
+				let entered = p.attention.take_entered();
+				(!self.push.muted.contains(&pane)).then(|| Fact {
+					pane,
+					label: p.label(),
+					state: p.attention.state(),
+					message: p.attention.message().to_owned(),
+					entered,
+				})
 			})
 			.collect();
 		let watch = watch.unwrap_or_else(|| self.watch(now));
@@ -552,7 +582,7 @@ impl Daemon {
 		let panes: Vec<activity::Pane> = self
 			.panes
 			.iter()
-			.filter(|(_, p)| p.shadow.is_none())
+			.filter(|(id, p)| p.shadow.is_none() && !self.push.muted.contains(*id))
 			.map(|(&pane, p)| {
 				let state = p.attention.state();
 				let label = p.label();
@@ -1088,6 +1118,40 @@ mod tests {
 		assert_eq!(daemon.push.store.grants().len(), 1, "a window on the host revokes nothing");
 		daemon.note(Note::Request(2, Request::PushRevoke { grant: given.grant }));
 		assert!(daemon.push.store.grants().is_empty());
+	}
+
+	#[test]
+	fn muting_cancels_a_held_phone_alert_and_unmuting_only_reports_new_waits() {
+		let (_wakeup, mut daemon) = daemon();
+		let _phone = phone(&mut daemon, 2, "alice@github");
+		daemon.push_grant(2, 1, grant("http://127.0.0.1:1"));
+		fed_pane(&mut daemon, 7, "");
+		let layout = |muted| {
+			serde_json::json!({
+				"tabs": [{"id": 3, "space": 1, "root": {"Leaf": 7}, "focus": 7,
+					"zoomed": false, "muted": muted}],
+				"panes": [{"id": 7, "cwd": "/", "command": null}]
+			})
+			.to_string()
+		};
+		let now = Instant::now();
+		written(&mut daemon, 7, BLOCKED);
+		daemon.push_due(now);
+		assert!(daemon.push_wait(now).is_some());
+		daemon.relay_layout(1, String::new(), layout(true));
+		daemon.push_due(now);
+		assert_eq!(daemon.push_wait(now), None);
+		written(&mut daemon, 7, WORKING);
+		written(&mut daemon, 7, BLOCKED);
+		daemon.push_due(now);
+		assert_eq!(daemon.push_wait(now), None);
+		daemon.relay_layout(1, String::new(), layout(false));
+		daemon.push_due(now);
+		assert_eq!(daemon.push_wait(now), None);
+		written(&mut daemon, 7, WORKING);
+		written(&mut daemon, 7, BLOCKED);
+		daemon.push_due(now);
+		assert!(daemon.push_wait(now).is_some());
 	}
 
 	#[test]

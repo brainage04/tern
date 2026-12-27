@@ -621,6 +621,12 @@ impl Session {
 			toasts.push(unsaved_toast(error));
 			changed = true;
 		}
+		toasts.retain(|toast| {
+			!toast
+				.pane
+				.and_then(|id| self.pane_tab(id))
+				.is_some_and(|t| self.inbox.muted(t.id))
+		});
 		self.out.toasts.extend(toasts);
 		// Routed windows drain git independently; headless sessions still
 		// get every result through this full poll.

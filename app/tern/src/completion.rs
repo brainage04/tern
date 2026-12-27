@@ -314,6 +314,8 @@ const COMMANDS: &[Cmd] = &[
 		}],
 		..cmd("rename", "a session, or a block's tab")
 	},
+	Cmd { flags: SCRIPT, args: &[Arg::Block], ..cmd("mute", "mute alerts for a block's tab") },
+	Cmd { flags: SCRIPT, args: &[Arg::Block], ..cmd("unmute", "resume alerts for a block's tab") },
 	Cmd { flags: SCRIPT, args: &[Arg::Block], ..cmd("focus", "show a block in its window") },
 	Cmd { flags: SCRIPT, args: &[Arg::Block], ..cmd("close", "close a block") },
 	Cmd {

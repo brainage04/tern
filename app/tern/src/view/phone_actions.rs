@@ -238,6 +238,17 @@ fn this_tab(app: &mut Tern, page: NodeId, tab_named: bool) {
 		.on_click(|doc| crate::view::defer(doc, |app| run(app, Command::Rename)))
 		.mount(ui, group);
 	colors(ui, group, id, color);
+	for action in menus::tab_alerts(s, id) {
+		Row::new(action.label())
+			.icon(Icon::Bell)
+			.on_click(move |doc| {
+				crate::view::defer(doc, move |app| {
+					phone_sheet::close(app);
+					action.apply(app, id);
+				})
+			})
+			.mount(ui, group);
+	}
 	if let Some(command) = cloud {
 		command_row(command).key("cloud").mount(ui, group);
 	}

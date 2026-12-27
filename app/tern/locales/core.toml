@@ -20575,6 +20575,18 @@ vi = "Mở liên kết"
 zh-Hans = "打开链接"
 zh-Hant = "開啟連結"
 
+[core.menus.mute_alerts]
+en = "Mute alerts"
+
+[core.menus.unmute_alerts]
+en = "Unmute alerts"
+
+[core.menus.mute_others]
+en = "Mute all other tabs"
+
+[core.menus.unmute_all]
+en = "Unmute all tabs"
+
 [core.menus.color]
 en = "Color"
 ar = "اللون"

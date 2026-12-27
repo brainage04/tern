@@ -1663,8 +1663,8 @@ pub(super) const HELP: stencil_harness::Help = stencil_harness::Help {
 			"core.help.open",
 		),
 		(
-			"tern ls|inspect|new|split|run|move|pip|dock|rename|focus|close|kill|wait|keep-open|send|\
-			 capture|process|events|browser ...",
+			"tern ls|inspect|new|split|run|move|pip|dock|rename|mute|unmute|focus|close|kill|wait|\
+			 keep-open|send|capture|process|events|browser ...",
 			"core.help.scripting",
 		),
 		(

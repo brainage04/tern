@@ -683,6 +683,8 @@ pub struct SavedTab {
 	/// Its color label.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) color:  Option<TabColor>,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub(crate) muted:  bool,
 	/// Its resource ceilings ([`Tab::limits`]; older structures have none).
 	#[serde(default, skip_serializing_if = "Limits::is_none")]
 	pub(crate) limits: Limits,
@@ -2161,6 +2163,7 @@ impl Session {
 						space: native(t.space),
 						name: t.name.clone(),
 						color: t.color,
+						muted: self.inbox.muted(t.id),
 						limits: t.limits,
 						root,
 						focus: native(self.saved_focus(t)),
@@ -2409,7 +2412,11 @@ impl Session {
 		self.spaces.splice(at..at, spaces);
 		self.tabs.retain(|t| host_of(t.id) != host);
 		self.files.pins.retain(|&id, _| host_of(id) != host);
+		self.inbox.muted.retain(|&id| host_of(id) != host);
 		for t in &s.tabs {
+			if t.muted {
+				self.inbox.muted.push(tag(t.id));
+			}
 			if let Some(path) = &t.files {
 				let key = crate::filetree::RootKey { host, path: path.clone() };
 				self.files.pins.insert(tag(t.id), key);
@@ -2442,6 +2449,9 @@ impl Session {
 		}));
 		let closed = self.drop_missing_leaves(host);
 		self.settle_parks(host);
+		if !self.inbox.muted.is_empty() && !self.inbox.is_empty() {
+			self.clear_muted_entries();
+		}
 		self.rescue_orphans(host, s.active.map(tag));
 		self.settle_fullscreen(host);
 		self.settle_workplanes(host);
