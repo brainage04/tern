@@ -614,11 +614,15 @@ mod tests {
 		for (program, target, name) in [
 			(&current, &binary, current.as_path()),
 			(&binary, &other, current.as_path()),
-			(&binary, &binary, bare),
+			(&current, &binary, bare),
+			(&current, &binary, Path::new("./current")),
+			(&binary, &other, bare),
+			(&binary, &binary, binary.as_path()),
 		] {
 			symlink(target, &current).expect("install");
 			let status = std::process::Command::new(program)
 				.arg0(name)
+				.current_dir(dir.path())
 				.args(["daemon::server::restart::tests::check_restart_link", "--exact", "--ignored"])
 				.env("PATH", dir.path())
 				.env("TERN_TEST_RESTART_LINK", &current)
@@ -650,7 +654,7 @@ mod tests {
 			assert_eq!(installed.canonicalize().expect("new target"), new);
 			assert_eq!(Exe::current().expect("same process").path, link);
 		} else {
-			assert!(exe.replaced().is_err(), "not an absolute name for this build");
+			assert!(exe.replaced().is_err(), "not the launch link for this build");
 		}
 	}
 
