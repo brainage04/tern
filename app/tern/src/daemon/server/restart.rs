@@ -544,6 +544,14 @@ impl Exe {
 		Ok(Self { path, file })
 	}
 
+	/// A window may ask for the resolved path. Keep the launch name for
+	/// later restarts only when it points at that same build.
+	pub(super) fn upgrade_link(&self, requested: &str) -> Option<String> {
+		let name = self.path.to_str()?;
+		(name != requested && self.path.canonicalize().ok()? == Path::new(requested))
+			.then(|| name.to_owned())
+	}
+
 	/// The build installed at this path since, else why there is none to
 	/// become: the same file is there, or none is.
 	fn replaced(&self) -> Result<String, String> {
@@ -697,6 +705,31 @@ mod tests {
 		let (wakeup, notes) = channel().expect("channel");
 		let store = Store::new(Some(dir.join("daemon.state")));
 		(wakeup, Daemon::new(Path::new("daemon.sock"), store, notes))
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn window_upgrade_keeps_the_launch_link_only_for_the_requested_build() {
+		use crate::daemon::wire::Handover;
+
+		let dir = tempfile::tempdir().expect("temp dir");
+		let link = dir.path().join("current");
+		let build = std::env::current_exe().expect("test binary");
+		std::os::unix::fs::symlink(&build, &link).expect("install");
+		let (_wakeup, mut daemon) = daemon_in(dir.path());
+		daemon.exe = Exe::at(link.clone());
+		let _window = client(&mut daemon, 1, ClientKind::Window, None, false);
+		let other = dir.path().join("other");
+		for (exe, expected) in [(&build, &link), (&other, &other)] {
+			let request = Request::Upgrade {
+				id:       1,
+				exe:      exe.to_string_lossy().into_owned(),
+				handover: Handover::InPlace,
+			};
+			daemon.note(Note::Request(1, request));
+			let upgrade = daemon.life.upgrade.take().expect("accepted");
+			assert_eq!(Path::new(&upgrade.exe), expected);
+		}
 	}
 
 	#[test]

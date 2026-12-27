@@ -2808,6 +2808,13 @@ impl Daemon {
 					.get(&from)
 					.is_some_and(|c| matches!(c.conn.kind, ClientKind::Window | ClientKind::Tray))
 				{
+					#[cfg(unix)]
+					let exe = self
+						.exe
+						.as_ref()
+						.ok()
+						.and_then(|own| own.upgrade_link(&exe))
+						.unwrap_or(exe);
 					self.life.upgrade = Some(Upgrading { from, id, exe, handover });
 				} else {
 					let error =
