@@ -158,6 +158,7 @@ fn login_helper(user: &str, from: &str, identity: &str, pam: Pam) -> io::Result<
 		Pam::Optional => "optional",
 	};
 	let mut command = std::process::Command::new(std::env::current_exe()?);
+	crate::daemon::preserve_launch_link(&mut command);
 	command
 		.args([
 			"remote",

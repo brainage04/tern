@@ -164,6 +164,7 @@ pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<(
 	#[cfg(unix)]
 	{
 		use std::os::unix::process::CommandExt as _;
+		crate::daemon::preserve_launch_link(&mut command);
 		command.process_group(0);
 		// SAFETY: `restore` is async-signal-safe. The daemon's shells get
 		// the user's open-file limit, not the one this process raised to.

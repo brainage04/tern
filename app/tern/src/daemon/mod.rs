@@ -810,6 +810,33 @@ use transport::sid::elevated;
 #[cfg(native)]
 pub use whoami::main as whoami;
 
+/// The absolute name used to start this executable, if it still resolves
+/// to the running build. A bare command name says nothing about which
+/// directory on PATH supplied it.
+#[cfg(unix)]
+fn launch_link(exe: &std::path::Path) -> Option<PathBuf> {
+	let path = PathBuf::from(std::env::args_os().next()?);
+	if !path.is_absolute() || path == exe {
+		return None;
+	}
+	(path.canonicalize().ok()? == exe).then_some(path)
+}
+
+/// Pass the launch name through a detached window or daemon without
+/// changing the executable it starts. The daemon checks it again before
+/// following it on restart.
+#[cfg(unix)]
+pub fn preserve_launch_link(command: &mut std::process::Command) {
+	use std::os::unix::process::CommandExt as _;
+
+	if let Ok(exe) = std::env::current_exe()
+		&& command.get_program() == exe.as_os_str()
+		&& let Some(link) = launch_link(&exe)
+	{
+		command.arg0(link);
+	}
+}
+
 /// Environment variable naming the daemon's socket (tests, several
 /// daemons side by side).
 pub const SOCKET_ENV: &str = "TERN_DAEMON_SOCKET";

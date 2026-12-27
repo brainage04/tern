@@ -227,6 +227,7 @@ fn start_daemon_as(
 	})?;
 	let (uid, gid) = (account.uid, account.gid);
 	let mut command = Command::new(exe);
+	crate::daemon::preserve_launch_link(&mut command);
 	command
 		.args(["daemon", "--remote-login", "--socket"])
 		.arg(socket)

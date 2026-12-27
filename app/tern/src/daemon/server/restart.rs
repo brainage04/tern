@@ -522,7 +522,11 @@ impl Exe {
 				e = stencil_i18n::Arg::display(&e),
 			)
 		})?;
-		Self::at(path)
+		let mut exe = Self::at(path)?;
+		if let Some(link) = crate::daemon::launch_link(&exe.path) {
+			exe.path = link;
+		}
+		Ok(exe)
 	}
 
 	/// The executable at `path` as it is on disk now.
@@ -600,13 +604,19 @@ mod tests {
 		let binary = std::env::current_exe().expect("test binary");
 		let other = dir.path().join("other");
 		std::fs::write(&other, b"another build").expect("other file");
-		for (target, matches) in [(&binary, true), (&other, false)] {
+		let bare = Path::new("current");
+		for (program, target, name) in [
+			(&current, &binary, current.as_path()),
+			(&binary, &other, current.as_path()),
+			(&binary, &binary, bare),
+		] {
 			symlink(target, &current).expect("install");
-			let mut child = std::process::Command::new(if matches { &current } else { &binary });
-			let status = child
-				.arg0(&current)
+			let status = std::process::Command::new(program)
+				.arg0(name)
 				.args(["daemon::server::restart::tests::check_restart_link", "--exact", "--ignored"])
+				.env("PATH", dir.path())
 				.env("TERN_TEST_RESTART_LINK", &current)
+				.env("TERN_TEST_FOLLOW_LINK", if program == &current { "yes" } else { "no" })
 				.status()
 				.expect("start test binary");
 			assert!(status.success());
@@ -619,21 +629,21 @@ mod tests {
 	#[cfg(unix)]
 	#[ignore = "child of restart_follows_only_the_link_that_launched_this_build"]
 	fn check_restart_link() {
-		let link = PathBuf::from(std::env::var_os("TERN_TEST_RESTART_LINK").expect("test link"));
-		let binary = std::env::current_exe().expect("exe");
-		let matches = link.canonicalize().expect("target") == binary.canonicalize().expect("binary");
+		let Some(link) = std::env::var_os("TERN_TEST_RESTART_LINK").map(PathBuf::from) else {
+			return;
+		};
 		let exe = Exe::current().expect("running build");
 		assert!(exe.replaced().is_err());
 		let staged = link.with_extension("new");
 		std::os::unix::fs::symlink("/bin/sh", &staged).expect("stage");
 		std::fs::rename(staged, &link).expect("switch");
-		if matches {
+		if std::env::var("TERN_TEST_FOLLOW_LINK").expect("expected result") == "yes" {
 			let installed = PathBuf::from(exe.replaced().expect("new build"));
 			assert_eq!(installed, link);
 			let new = Path::new("/bin/sh").canonicalize().expect("shell");
 			assert_eq!(installed.canonicalize().expect("new target"), new);
 		} else {
-			assert!(exe.replaced().is_err(), "argv[0] named another program");
+			assert!(exe.replaced().is_err(), "not an absolute name for this build");
 		}
 	}
 

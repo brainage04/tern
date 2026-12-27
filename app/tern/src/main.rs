@@ -494,6 +494,7 @@ fn detach() -> bool {
 		return false;
 	};
 	let mut command = std::process::Command::new(exe);
+	tern::daemon::preserve_launch_link(&mut command);
 	command
 		.args(std::env::args_os().skip(1))
 		.env(DETACHED_ENV, "1")
