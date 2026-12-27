@@ -2810,6 +2810,7 @@ impl Daemon {
 				{
 					#[cfg(unix)]
 					let exe = self
+						.life
 						.exe
 						.as_ref()
 						.ok()

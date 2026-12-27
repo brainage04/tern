@@ -717,7 +717,7 @@ mod tests {
 		let build = std::env::current_exe().expect("test binary");
 		std::os::unix::fs::symlink(&build, &link).expect("install");
 		let (_wakeup, mut daemon) = daemon_in(dir.path());
-		daemon.exe = Exe::at(link.clone());
+		daemon.life.exe = Exe::at(link.clone());
 		let _window = client(&mut daemon, 1, ClientKind::Window, None, false);
 		let other = dir.path().join("other");
 		for (exe, expected) in [(&build, &link), (&other, &other)] {
